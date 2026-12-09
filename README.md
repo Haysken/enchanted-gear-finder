@@ -21,8 +21,11 @@ Addon dedicado para a **Auction House** de **World of Warcraft: Forever (`1.60.1
 - `docs/PROJECT_SPEC.md` — Especificação funcional e requisitos técnicos.
 - `docs/ROADMAP.md` — Acompanhamento incremental das fases de implementação.
 - `docs/GIT_WORKFLOW.md` — Padrões de commits, branches e sincronização com GitHub.
-- `EnchantedGearFinder/` — Código-fonte do addon (a ser criado a partir da Fase 1).
+- `EnchantedGearFinder/` — Código-fonte do addon (`EnchantedGearFinder.toc`, `Compat.lua`, `Database.lua`, `EnchantParser.lua`, `Core.lua`).
+- `tests/` — Testes unitários automatizados em Lua 5.1.
 
 ## Status Atual
 
-- **Fase 0:** Inspeção do cliente concluída, nome (`EnchantedGearFinder`) e extras de UX aprovados, repositório Git/GitHub inicializado; aguardando confirmação da arquitetura `C_AuctionHouse` (`16001`) para iniciar a **Fase 1**.
+- **Fase 0:** Concluída.
+- **Fase 1 (Fundação e Parser de Encantamentos):** Concluída e validada com testes unitários Lua 5.1 (15/15 passando).
+- **Próximo passo:** Fase 2 — Motor de Scan Paginado (`Scanner.lua` com `C_AuctionHouse` em 2 estágios).

@@ -5,11 +5,11 @@ O desenvolvimento deve seguir as fases abaixo em ordem. Ao concluir cada fase, a
 ## Fase 0 — Descoberta e Planejamento
 - [x] Inspecionar o workspace para detectar a versão da API e `## Interface:` do WoW Forever (ou perguntar ao usuário).
 - [x] Propor o nome do addon e listar quais recursos extras de UX (da seção 3 do PRD) serão incluídos.
-- [ ] Aguardar aprovação do plano antes de criar os arquivos Lua.
+- [x] Aguardar aprovação do plano antes de criar os arquivos Lua.
 
 ## Fase 1 — Fundação e Parser de Encantamentos
-- [ ] Criar `.toc`, `Core.lua` e `Database.lua` com persistência em `SavedVariables`.
-- [ ] Implementar `EnchantParser.lua` (`enchantId` + `GameTooltip` oculto + aprendizado automático de encantamentos).
+- [x] Criar `.toc`, `Core.lua` e `Database.lua` com persistência em `SavedVariables`.
+- [x] Implementar `EnchantParser.lua` (`enchantId` + `GameTooltip` oculto + aprendizado automático de encantamentos).
 
 ## Fase 2 — Motor de Scan Paginado
 - [ ] Implementar `Scanner.lua` com controle de estado (Idle, Scanning, Paused, Done).
