@@ -69,6 +69,13 @@ local COLUMNS = {
     { key = "buyout",  label = "BUYOUT",       x = 690, width = 100, justify = "RIGHT" },
 }
 
+local QUALITY_OPTIONS = {
+    { value = 0, label = "Todas raridades" },
+    { value = 2, label = "|cff1eff00Incomum+|r" },
+    { value = 3, label = "|cff0070ddRaro+|r" },
+    { value = 4, label = "|cffa335eeÉpico+|r" },
+}
+
 -- Active UI filter & view state
 UI.filters = {
     anyEnchant = true,
@@ -83,6 +90,7 @@ UI.filters = {
     maxBuyoutGold = 0,
     onlyBuyout = false,
 }
+UI.activePresetName = nil
 UI.sortColumn = "buyout"
 UI.sortAscending = true
 UI.scrollOffset = 0
@@ -95,6 +103,8 @@ UI.rows = {}
 UI.headers = {}
 UI.picker = nil
 UI.enchantPicker = nil
+UI.buyDialog = nil
+UI.presetDialog = nil
 
 local function applyBackdrop(frame, bgColor, borderColor)
     if type(frame.SetBackdrop) == "function" then
@@ -209,6 +219,78 @@ local function createInput(parent, width, height, placeholder)
     return box
 end
 
+local function createCheckbox(parent, labelText, width, onToggle)
+    local cb = CreateFrame("CheckButton", nil, parent, "BackdropTemplate")
+    cb:SetSize(16, 16)
+    applyBackdrop(cb, PALETTE.input, PALETTE.border)
+    cb._checked = false
+
+    local mark = cb:CreateTexture(nil, "ARTWORK")
+    mark:SetPoint("TOPLEFT", cb, "TOPLEFT", 3, -3)
+    mark:SetPoint("BOTTOMRIGHT", cb, "BOTTOMRIGHT", -3, 3)
+    if type(mark.SetColorTexture) == "function" then
+        mark:SetColorTexture(PALETTE.accent[1], PALETTE.accent[2], PALETTE.accent[3], 1)
+    end
+    mark:Hide()
+    cb.mark = mark
+
+    cb.label = createText(cb, labelText or "", 10, PALETTE.text, "LEFT")
+    cb.label:SetPoint("LEFT", cb, "RIGHT", 5, 0)
+    if width then
+        cb.label:SetWidth(math_max(20, width - 21))
+    end
+    if type(cb.SetHitRectInsets) == "function" then
+        cb:SetHitRectInsets(0, -(math_max(0, (width or 80) - 16)), -2, -2)
+    end
+
+    function cb:SetCheckedState(val)
+        self._checked = val == true
+        if type(self.SetChecked) == "function" then
+            self:SetChecked(self._checked)
+        end
+        self.mark:SetShown(self._checked)
+        applyBackdrop(self, PALETTE.input, self._checked and PALETTE.accent or PALETTE.border)
+    end
+
+    function cb:GetCheckedState()
+        return self._checked == true
+    end
+
+    cb:SetScript("OnClick", function(selfBtn)
+        selfBtn:SetCheckedState(not selfBtn._checked)
+        if onToggle then
+            onToggle(selfBtn._checked)
+        end
+    end)
+
+    return cb
+end
+
+local function attachSimpleTooltip(widget, title, bodyFn)
+    widget:SetScript("OnEnter", function(selfWidget)
+        if not GameTooltip or Compat.InCombat() then
+            return
+        end
+        local body = type(bodyFn) == "function" and bodyFn(selfWidget) or bodyFn
+        if not title and not body then
+            return
+        end
+        GameTooltip:SetOwner(selfWidget, "ANCHOR_TOP")
+        if title then
+            GameTooltip:SetText(title, 1, 1, 1)
+        end
+        if body and body ~= "" then
+            GameTooltip:AddLine(body, 0.78, 0.84, 0.90, true)
+        end
+        GameTooltip:Show()
+    end)
+    widget:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+end
+
 local function getQualityRGB(quality)
     local q = Compat.SafeNumber(quality) or 1
     if ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q] then
@@ -294,6 +376,27 @@ function UI:GetSlotButtonLabel()
     return Scanner.GetSlotLabel(self.filters.slotFilter)
 end
 
+function UI:GetQualityLabel()
+    local q = Compat.SafeNumber(self.filters.minQuality) or 0
+    for _, opt in ipairs(QUALITY_OPTIONS) do
+        if opt.value == q then
+            return opt.label
+        end
+    end
+    return "Todas raridades"
+end
+
+function UI:GetPresetButtonLabel()
+    if self.activePresetName and Database:GetPreset(self.activePresetName) then
+        return "Preset: " .. self.activePresetName
+    end
+    local count = #Database:GetPresets()
+    if count > 0 then
+        return string_format("Presets (%d)", count)
+    end
+    return "Presets (0)"
+end
+
 function UI:GetActiveFilterConfig()
     local selectedCopy = {}
     for id, enabled in pairs(self.filters.selectedEnchantIds) do
@@ -316,13 +419,114 @@ function UI:GetActiveFilterConfig()
     }
 end
 
-function UI:ClosePopups()
+function UI:ClosePopups(includeModals)
     if self.picker and self.picker:IsShown() then
         self.picker:Hide()
     end
     if self.enchantPicker and self.enchantPicker:IsShown() then
         self.enchantPicker:Hide()
     end
+    if includeModals then
+        if self.buyDialog and self.buyDialog:IsShown() then
+            self.buyDialog:Hide()
+        end
+        if self.presetDialog and self.presetDialog:IsShown() then
+            self.presetDialog:Hide()
+        end
+    end
+end
+
+function UI:SetMinQuality(qualityVal)
+    self.filters.minQuality = Compat.SafeNumber(tonumber(qualityVal)) or 0
+    Database:SetSetting("minQuality", self.filters.minQuality)
+    self:RefreshFilterControls()
+    self:ApplyFilters()
+end
+
+function UI:SetOnlyBuyout(enabled)
+    self.filters.onlyBuyout = enabled == true
+    Database:SetSetting("onlyBuyout", self.filters.onlyBuyout)
+    self:RefreshFilterControls()
+    self:ApplyFilters()
+end
+
+function UI:LoadPreset(name)
+    local preset = Database:GetPreset(name)
+    if not preset then
+        return false, "Preset não encontrado."
+    end
+    self.activePresetName = preset.name
+    self.filters.anyEnchant = preset.anyEnchant == true
+    self.filters.selectedEnchantIds = {}
+    if type(preset.enchantIds) == "table" then
+        for id, enabled in pairs(preset.enchantIds) do
+            if enabled then
+                self.filters.selectedEnchantIds[id] = true
+            end
+        end
+    end
+    self.filters.textQuery = preset.textQuery or ""
+    self.filters.classFilter = preset.classFilter or ""
+    self.filters.subClassFilter = preset.subClassFilter or ""
+    self.filters.slotFilter = preset.slotFilter or ""
+    self.filters.minLevel = Compat.SafeNumber(preset.minLevel) or 0
+    self.filters.maxLevel = Compat.SafeNumber(preset.maxLevel) or 60
+    self.filters.minQuality = Compat.SafeNumber(preset.minQuality) or 0
+    self.filters.maxBuyoutGold = Compat.SafeNumber(preset.maxBuyoutGold) or 0
+    self.filters.onlyBuyout = preset.onlyBuyout == true
+
+    self:SyncInputsFromFilters()
+    self:RefreshFilterControls()
+    self:ApplyFilters()
+    return true
+end
+
+function UI:SaveCurrentAsPreset(name)
+    local clean = Compat.CleanText(name or "")
+    if clean == "" then
+        return false, "Informe um nome para o preset."
+    end
+    local ok = Database:SavePreset(clean, self:GetActiveFilterConfig())
+    if ok then
+        self.activePresetName = clean
+        self:RefreshFilterControls()
+        ns:Print("Preset salvo: |cff33ff99" .. clean .. "|r")
+        return true
+    end
+    return false, "Não foi possível salvar o preset."
+end
+
+function UI:DeleteActivePreset()
+    if not self.activePresetName then
+        return false
+    end
+    local deleted = self.activePresetName
+    if Database:DeletePreset(deleted) then
+        self.activePresetName = nil
+        self:RefreshFilterControls()
+        ns:Print("Preset removido: " .. deleted)
+        return true
+    end
+    return false
+end
+
+function UI:SyncInputsFromFilters()
+    local function setBoxValue(box, text)
+        if not box then
+            return
+        end
+        self._syncingInputs = true
+        box:SetText(text)
+        if box.placeholder then
+            box.placeholder:SetShown(text == "")
+        end
+        self._syncingInputs = false
+    end
+
+    setBoxValue(self.textSearchBox, self.filters.textQuery or "")
+    setBoxValue(self.minLevelBox, (self.filters.minLevel and self.filters.minLevel > 0) and tostring(self.filters.minLevel) or "")
+    setBoxValue(self.maxLevelBox, (self.filters.maxLevel and self.filters.maxLevel > 0) and tostring(self.filters.maxLevel) or "")
+    setBoxValue(self.maxGoldBox, (self.filters.maxBuyoutGold and self.filters.maxBuyoutGold > 0) and tostring(self.filters.maxBuyoutGold) or "")
 end
 
 function UI:SetClassFilter(classVal)
@@ -366,6 +570,7 @@ function UI:ToggleEnchantSelection(enchantId)
 end
 
 function UI:ResetFilters()
+    self.activePresetName = nil
     self.filters.anyEnchant = true
     self.filters.selectedEnchantIds = {}
     self.filters.textQuery = ""
@@ -377,10 +582,7 @@ function UI:ResetFilters()
     self.filters.minQuality = 0
     self.filters.maxBuyoutGold = 0
     self.filters.onlyBuyout = false
-    if self.textSearchBox then
-        self.textSearchBox:SetText("")
-        self.textSearchBox.placeholder:Show()
-    end
+    self:SyncInputsFromFilters()
     self:ClosePopups()
     self:RefreshFilterControls()
     self:ApplyFilters()
@@ -443,6 +645,22 @@ function UI:RefreshFilterControls()
     end
     if self.slotBtn then
         self.slotBtn:SetButtonText(self:GetSlotButtonLabel())
+    end
+    if self.qualityBtn then
+        self.qualityBtn:SetButtonText(self:GetQualityLabel())
+    end
+    if self.onlyBuyoutCheck then
+        self.onlyBuyoutCheck:SetCheckedState(self.filters.onlyBuyout == true)
+    end
+    if self.soundCheck then
+        self.soundCheck:SetCheckedState(Database:GetSetting("soundOnFinish") == true)
+    end
+    if self.presetBtn then
+        self.presetBtn:SetButtonText(self:GetPresetButtonLabel())
+    end
+    if self.deletePresetBtn then
+        local canDelete = self.activePresetName ~= nil and Database:GetPreset(self.activePresetName) ~= nil
+        self.deletePresetBtn:Paint(canDelete)
     end
 end
 
@@ -530,8 +748,14 @@ function UI:RenderRows()
             if rowFrame.icon then
                 rowFrame.icon:SetTexture(data.icon or 134400)
             end
-            rowFrame.itemText:SetText(data.itemName or ("Item #" .. tostring(data.itemID)))
-            rowFrame.itemText:SetTextColor(r, g, b, 1)
+            local displayName = data.itemName or ("Item #" .. tostring(data.itemID))
+            if data.purchased then
+                rowFrame.itemText:SetText("|cff888888[COMPRADO] " .. displayName .. "|r")
+                rowFrame.itemText:SetTextColor(0.55, 0.55, 0.55, 1)
+            else
+                rowFrame.itemText:SetText(displayName)
+                rowFrame.itemText:SetTextColor(r, g, b, 1)
+            end
 
             local enchantLabel = data.enchantName or ("Enchant #" .. tostring(data.enchantId))
             if data.enchantIsNew then
@@ -583,6 +807,287 @@ function UI:RenderRows()
     end
 end
 
+function UI:CanBuyRow(row)
+    if type(row) ~= "table" or not row.auctionID then
+        return false, "Selecione um item na tabela primeiro."
+    end
+    if row.purchased then
+        return false, "Este leilão já foi comprado nesta sessão."
+    end
+    if row.containsOwnerItem then
+        return false, "Este leilão pertence a você."
+    end
+    if not row.hasBuyout or not row.buyoutAmount or row.buyoutAmount <= 0 then
+        return false, "Este leilão aceita apenas lance (sem Buyout)."
+    end
+    if Compat.InCombat() then
+        return false, "Compra indisponível durante combate."
+    end
+    if not Compat.IsAHOpen() then
+        return false, "Abra a Auction House para comprar."
+    end
+    if not (C_AuctionHouse and type(C_AuctionHouse.PlaceBid) == "function") then
+        return false, "API C_AuctionHouse.PlaceBid indisponível."
+    end
+    return true, nil
+end
+
+function UI:RevalidateAuction(row)
+    if type(row) ~= "table" or not row.itemKey or not row.auctionID then
+        return "uncached"
+    end
+    if not (C_AuctionHouse and type(C_AuctionHouse.HasSearchResults) == "function"
+        and type(C_AuctionHouse.GetNumItemSearchResults) == "function"
+        and type(C_AuctionHouse.GetItemSearchResultInfo) == "function") then
+        return "uncached"
+    end
+    local has = Compat.SafeBoolean(Compat.SafeCall(C_AuctionHouse.HasSearchResults, row.itemKey))
+    local count = Compat.SafeNumber(Compat.SafeCall(C_AuctionHouse.GetNumItemSearchResults, row.itemKey)) or 0
+    if has ~= true or count <= 0 then
+        return "uncached"
+    end
+    for i = 1, count do
+        local info = Compat.SafeTable(Compat.SafeCall(C_AuctionHouse.GetItemSearchResultInfo, row.itemKey, i))
+        if info and Compat.SafeNumber(info.auctionID) == row.auctionID then
+            local price = Compat.SafeNumber(info.buyoutAmount) or 0
+            local link = Compat.SafeString(info.itemLink)
+            if price == row.buyoutAmount and (not link or link == row.itemLink) then
+                return "verified"
+            end
+            return "changed"
+        end
+    end
+    return "changed"
+end
+
+function UI:SelectRowInAH(row)
+    if type(row) ~= "table" or not row.itemKey then
+        return false, "Nenhum item selecionado."
+    end
+    if not Compat.IsAHOpen() or not AuctionHouseFrame then
+        return false, "Abra a Auction House primeiro."
+    end
+    if Scanner.state == Scanner.STATE.SCANNING then
+        Scanner:Pause("Scan pausado ao inspecionar item na AH.")
+    end
+    self:ClosePopups(true)
+    if type(AuctionHouseFrame.SelectBrowseResult) == "function" then
+        local ok, err = pcall(AuctionHouseFrame.SelectBrowseResult, AuctionHouseFrame, { itemKey = row.itemKey })
+        if ok then
+            if self.panel then
+                self.panel:Hide()
+            end
+            return true
+        end
+        ns:Print("|cffff6666Não foi possível abrir o item na AH:|r " .. tostring(err))
+        return false, tostring(err)
+    end
+    ns:Print("AuctionHouseFrame:SelectBrowseResult indisponível neste cliente.")
+    return false, "SelectBrowseResult indisponível."
+end
+
+function UI:EnsureBuyDialog()
+    if self.buyDialog then
+        return self.buyDialog
+    end
+
+    local dlg = CreateFrame("Frame", "EnchantedGearFinderBuyDialog", self.panel or UIParent, "BackdropTemplate")
+    dlg:SetSize(410, 188)
+    dlg:SetPoint("CENTER", self.panel or UIParent, "CENTER", 0, 20)
+    dlg:SetFrameStrata("DIALOG")
+    dlg:EnableMouse(true)
+    dlg:SetClampedToScreen(true)
+    applyBackdrop(dlg, PALETTE.bg, PALETTE.accent)
+
+    local title = createText(dlg, "CONFIRMAR COMPRA (BUYOUT)", 12, PALETTE.accent, "LEFT")
+    title:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -12)
+
+    dlg.icon = dlg:CreateTexture(nil, "ARTWORK")
+    dlg.icon:SetSize(34, 34)
+    dlg.icon:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -38)
+
+    dlg.itemName = createText(dlg, "", 13, PALETTE.text, "LEFT")
+    dlg.itemName:SetPoint("TOPLEFT", dlg.icon, "TOPRIGHT", 10, -1)
+    dlg.itemName:SetPoint("RIGHT", dlg, "RIGHT", -14, 0)
+
+    dlg.enchantLine = createText(dlg, "", 11, PALETTE.enchant, "LEFT")
+    dlg.enchantLine:SetPoint("TOPLEFT", dlg.itemName, "BOTTOMLEFT", 0, -4)
+    dlg.enchantLine:SetPoint("RIGHT", dlg, "RIGHT", -14, 0)
+
+    dlg.priceLine = createText(dlg, "", 12, PALETTE.gold, "LEFT")
+    dlg.priceLine:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -84)
+    dlg.priceLine:SetPoint("RIGHT", dlg, "RIGHT", -14, 0)
+
+    dlg.statusLine = createText(dlg, "", 10, PALETTE.muted, "LEFT")
+    dlg.statusLine:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -106)
+    dlg.statusLine:SetPoint("RIGHT", dlg, "RIGHT", -14, 0)
+    if type(dlg.statusLine.SetWordWrap) == "function" then
+        dlg.statusLine:SetWordWrap(true)
+    end
+
+    dlg.confirmBtn = createButton(dlg, "Confirmar Compra", 136, 26, function()
+        UI:ConfirmBuyout()
+    end, "primary")
+    dlg.confirmBtn:SetPoint("BOTTOMRIGHT", dlg, "BOTTOMRIGHT", -14, 14)
+
+    dlg.cancelBtn = createButton(dlg, "Cancelar", 92, 26, function()
+        dlg:Hide()
+    end)
+    dlg.cancelBtn:SetPoint("RIGHT", dlg.confirmBtn, "LEFT", -8, 0)
+
+    dlg.inspectBtn = createButton(dlg, "Ver na AH", 84, 26, function()
+        local row = dlg._row
+        dlg:Hide()
+        if row then
+            UI:SelectRowInAH(row)
+        end
+    end)
+    dlg.inspectBtn:SetPoint("BOTTOMLEFT", dlg, "BOTTOMLEFT", 14, 14)
+
+    dlg:SetScript("OnHide", function(selfDlg)
+        selfDlg._row = nil
+    end)
+
+    dlg:Hide()
+    self.buyDialog = dlg
+    return dlg
+end
+
+function UI:OpenBuyConfirmation(row)
+    local canBuy, reason = self:CanBuyRow(row)
+    if not canBuy then
+        ns:Print("|cffff8888" .. tostring(reason) .. "|r")
+        return false, reason
+    end
+    self:ClosePopups(true)
+    local dlg = self:EnsureBuyDialog()
+    dlg._row = row
+
+    local r, g, b = getQualityRGB(row.quality)
+    dlg.icon:SetTexture(row.icon or 134400)
+    dlg.itemName:SetText(row.itemName or ("Item #" .. tostring(row.itemID)))
+    dlg.itemName:SetTextColor(r, g, b, 1)
+    dlg.enchantLine:SetText("Encantamento: " .. (row.enchantName or ("Enchant #" .. tostring(row.enchantId))))
+    dlg.priceLine:SetText("Valor exato do Buyout: " .. Compat.FormatMoney(row.buyoutAmount, true))
+
+    local check = self:RevalidateAuction(row)
+    if check == "verified" then
+        dlg.statusLine:SetText("Leilão verificado no cache atual da AH (ID #" .. tostring(row.auctionID) .. ").")
+        dlg.statusLine:SetTextColor(PALETTE.enchant[1], PALETTE.enchant[2], PALETTE.enchant[3], 1)
+        dlg.confirmBtn:Paint(true)
+    elseif check == "changed" then
+        dlg.statusLine:SetText("Atenção: este leilão foi vendido ou teve o preço alterado no cache atual. Use 'Ver na AH' ou reescaneie.")
+        dlg.statusLine:SetTextColor(PALETTE.danger[1], PALETTE.danger[2], PALETTE.danger[3], 1)
+        dlg.confirmBtn:Paint(false)
+    else
+        dlg.statusLine:SetText("O servidor valida o ID e preço exato no momento da compra. Use 'Ver na AH' se quiser inspecionar antes.")
+        dlg.statusLine:SetTextColor(PALETTE.muted[1], PALETTE.muted[2], PALETTE.muted[3], 1)
+        dlg.confirmBtn:Paint(true)
+    end
+
+    dlg:Show()
+    return true
+end
+
+function UI:ConfirmBuyout()
+    local dlg = self.buyDialog
+    local row = dlg and dlg._row
+    if not row then
+        return false
+    end
+    local canBuy, reason = self:CanBuyRow(row)
+    if not canBuy then
+        ns:Print("|cffff8888Compra cancelada:|r " .. tostring(reason))
+        dlg:Hide()
+        return false, reason
+    end
+    if self:RevalidateAuction(row) == "changed" then
+        ns:Print("|cffff8888Compra bloqueada:|r o leilão mudou ou já foi vendido.")
+        dlg:Hide()
+        return false, "changed"
+    end
+
+    local ok, err = pcall(C_AuctionHouse.PlaceBid, row.auctionID, row.buyoutAmount)
+    dlg:Hide()
+    if not ok then
+        ns:Print("|cffff5555Falha ao enviar compra:|r " .. tostring(err))
+        return false, tostring(err)
+    end
+
+    row.purchased = true
+    ns:Print(string_format(
+        "Compra enviada: %s |cff00ff00[%s]|r por %s",
+        row.itemLink or row.itemName or ("Item #" .. tostring(row.itemID)),
+        row.enchantName or ("Enchant #" .. tostring(row.enchantId)),
+        Compat.FormatMoney(row.buyoutAmount, true)
+    ))
+    self:RenderRows()
+    self:RenderFooter()
+    return true
+end
+
+function UI:EnsurePresetDialog()
+    if self.presetDialog then
+        return self.presetDialog
+    end
+    local dlg = CreateFrame("Frame", "EnchantedGearFinderPresetDialog", self.panel or UIParent, "BackdropTemplate")
+    dlg:SetSize(320, 118)
+    dlg:SetPoint("CENTER", self.panel or UIParent, "CENTER", 0, 30)
+    dlg:SetFrameStrata("DIALOG")
+    dlg:EnableMouse(true)
+    dlg:SetClampedToScreen(true)
+    applyBackdrop(dlg, PALETTE.bg, PALETTE.accent)
+
+    local title = createText(dlg, "SALVAR PRESET DE BUSCA", 11, PALETTE.accent, "LEFT")
+    title:SetPoint("TOPLEFT", dlg, "TOPLEFT", 12, -12)
+
+    dlg.nameBox = createInput(dlg, 296, 26, "Ex.: Twink 19 Crusader")
+    dlg.nameBox:SetPoint("TOPLEFT", dlg, "TOPLEFT", 12, -36)
+    dlg.nameBox:SetScript("OnTextChanged", function(selfBox)
+        selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
+    end)
+
+    local function doSave()
+        local ok, err = UI:SaveCurrentAsPreset(dlg.nameBox:GetText())
+        if ok then
+            dlg:Hide()
+        elseif err then
+            ns:Print("|cffff8888" .. tostring(err) .. "|r")
+        end
+    end
+
+    dlg.nameBox:SetScript("OnEnterPressed", doSave)
+    dlg.nameBox:SetScript("OnEscapePressed", function()
+        dlg:Hide()
+    end)
+
+    dlg.saveBtn = createButton(dlg, "Salvar", 86, 24, doSave, "primary")
+    dlg.saveBtn:SetPoint("BOTTOMRIGHT", dlg, "BOTTOMRIGHT", -12, 12)
+
+    dlg.cancelBtn = createButton(dlg, "Cancelar", 80, 24, function()
+        dlg:Hide()
+    end)
+    dlg.cancelBtn:SetPoint("RIGHT", dlg.saveBtn, "LEFT", -8, 0)
+
+    dlg:SetScript("OnHide", function()
+        dlg.nameBox:ClearFocus()
+    end)
+
+    dlg:Hide()
+    self.presetDialog = dlg
+    return dlg
+end
+
+function UI:OpenPresetSaveDialog()
+    self:ClosePopups(true)
+    local dlg = self:EnsurePresetDialog()
+    local initial = self.activePresetName or ""
+    dlg.nameBox:SetText(initial)
+    dlg.nameBox.placeholder:SetShown(initial == "")
+    dlg:Show()
+    dlg.nameBox:SetFocus()
+end
+
 function UI:RenderFooter()
     if not self.panel or not self.footerInfo then
         return
@@ -604,6 +1109,16 @@ function UI:RenderFooter()
             "Exibindo %d de %d itens encantados  |cff8899aa(Shift+Click: chat | Ctrl+Click: provar)|r",
             shown, total
         ))
+    end
+
+    if self.selectInAHBtn then
+        local canSelect = self.selectedRow ~= nil and Compat.IsAHOpen()
+        self.selectInAHBtn:Paint(canSelect)
+    end
+    if self.buyBtn then
+        local canBuy, reason = self:CanBuyRow(self.selectedRow)
+        self.buyBtn:Paint(canBuy)
+        self.buyBtn._disabledReason = not canBuy and reason or nil
     end
 end
 
@@ -902,7 +1417,7 @@ function UI:CreatePanel(parentFrame)
     self.textSearchBox:SetPoint("TOPLEFT", topBox, "TOPLEFT", 221, -18)
     self.textSearchBox:SetScript("OnTextChanged", function(selfBox, userInput)
         selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
-        if userInput == false then
+        if userInput == false or UI._syncingInputs then
             return
         end
         UI.filters.textQuery = selfBox:GetText() or ""
@@ -961,12 +1476,107 @@ function UI:CreatePanel(parentFrame)
     self.slotBtn:SetPoint("TOPLEFT", topBox, "TOPLEFT", 657, -18)
     self.slotBtn.label:SetJustifyH("LEFT")
 
-    -- Row 2: Dedicated container for Phase 4 auxiliary filters & presets (clean hook point!)
+    -- Row 2: Auxiliary Filters + Sound Toggle + Presets Bar
     local auxRow = CreateFrame("Frame", nil, topBox)
     auxRow:SetPoint("TOPLEFT", topBox, "TOPLEFT", 10, -46)
     auxRow:SetPoint("TOPRIGHT", topBox, "TOPRIGHT", -10, -46)
     auxRow:SetHeight(24)
     self.auxRow = auxRow
+
+    local lvlLabel = createText(auxRow, "Nvl:", 10, PALETTE.muted, "LEFT")
+    lvlLabel:SetPoint("LEFT", auxRow, "LEFT", 0, 0)
+
+    self.minLevelBox = createInput(auxRow, 34, 22, "Min")
+    self.minLevelBox:SetPoint("LEFT", auxRow, "LEFT", 24, 0)
+    self.minLevelBox:SetScript("OnTextChanged", function(selfBox, userInput)
+        selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
+        if userInput == false or UI._syncingInputs then
+            return
+        end
+        local val = math_max(0, math_floor(tonumber(selfBox:GetText()) or 0))
+        UI.filters.minLevel = val
+        Database:SetSetting("minLevel", val)
+        UI:ApplyFilters()
+    end)
+
+    local dash = createText(auxRow, "-", 10, PALETTE.muted, "CENTER")
+    dash:SetPoint("LEFT", self.minLevelBox, "RIGHT", 2, 0)
+
+    self.maxLevelBox = createInput(auxRow, 34, 22, "60")
+    self.maxLevelBox:SetPoint("LEFT", dash, "RIGHT", 2, 0)
+    self.maxLevelBox:SetScript("OnTextChanged", function(selfBox, userInput)
+        selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
+        if userInput == false or UI._syncingInputs then
+            return
+        end
+        local val = math_max(0, math_floor(tonumber(selfBox:GetText()) or 0))
+        UI.filters.maxLevel = val
+        Database:SetSetting("maxLevel", val)
+        UI:ApplyFilters()
+    end)
+
+    self.qualityBtn = createButton(auxRow, "Todas raridades", 102, 22, function(btn)
+        UI:OpenSimplePicker(btn, QUALITY_OPTIONS, UI.filters.minQuality, function(val)
+            UI:SetMinQuality(val)
+        end)
+    end)
+    self.qualityBtn:SetPoint("LEFT", self.maxLevelBox, "RIGHT", 6, 0)
+    self.qualityBtn.label:SetJustifyH("LEFT")
+
+    local goldLabel = createText(auxRow, "Max G:", 10, PALETTE.muted, "LEFT")
+    goldLabel:SetPoint("LEFT", self.qualityBtn, "RIGHT", 8, 0)
+
+    self.maxGoldBox = createInput(auxRow, 52, 22, "Sem lim.")
+    self.maxGoldBox:SetPoint("LEFT", goldLabel, "RIGHT", 4, 0)
+    self.maxGoldBox:SetScript("OnTextChanged", function(selfBox, userInput)
+        selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
+        if userInput == false or UI._syncingInputs then
+            return
+        end
+        local val = math_max(0, tonumber(selfBox:GetText()) or 0)
+        UI.filters.maxBuyoutGold = val
+        Database:SetSetting("maxBuyoutGold", val)
+        UI:ApplyFilters()
+    end)
+
+    self.onlyBuyoutCheck = createCheckbox(auxRow, "Só Buyout", 82, function(checked)
+        UI:SetOnlyBuyout(checked)
+    end)
+    self.onlyBuyoutCheck:SetPoint("LEFT", self.maxGoldBox, "RIGHT", 8, 0)
+
+    self.soundCheck = createCheckbox(auxRow, "Som", 48, function(checked)
+        Database:SetSetting("soundOnFinish", checked)
+    end)
+    self.soundCheck:SetPoint("LEFT", self.onlyBuyoutCheck, "RIGHT", 70, 0)
+    attachSimpleTooltip(self.soundCheck, "Alerta Sonoro", "Toca um som discreto ao finalizar o scan. Use /egf config para ativar também alerta imediato por match.")
+
+    -- Presets Controls (anchored cleanly on the right side of auxRow)
+    self.deletePresetBtn = createButton(auxRow, "Excluir", 56, 22, function()
+        UI:DeleteActivePreset()
+    end, "danger")
+    self.deletePresetBtn:SetPoint("RIGHT", auxRow, "RIGHT", 0, 0)
+
+    self.savePresetBtn = createButton(auxRow, "Salvar", 56, 22, function()
+        UI:OpenPresetSaveDialog()
+    end)
+    self.savePresetBtn:SetPoint("RIGHT", self.deletePresetBtn, "LEFT", -4, 0)
+
+    self.presetBtn = createButton(auxRow, "Presets (0)", 142, 22, function(btn)
+        local presets = Database:GetPresets()
+        if #presets == 0 then
+            ns:Print("Nenhum preset salvo ainda. Configure os filtros e clique em 'Salvar'.")
+            return
+        end
+        local opts = {}
+        for _, p in ipairs(presets) do
+            opts[#opts + 1] = { value = p.name, label = p.name }
+        end
+        UI:OpenSimplePicker(btn, opts, UI.activePresetName, function(name)
+            UI:LoadPreset(name)
+        end)
+    end)
+    self.presetBtn:SetPoint("RIGHT", self.savePresetBtn, "LEFT", -4, 0)
+    self.presetBtn.label:SetJustifyH("LEFT")
 
     -- Row 3: Scan Controls + Progress Bar
     self.startBtn = createButton(topBox, "Iniciar Scan", 94, 24, function()
@@ -1204,13 +1814,40 @@ function UI:CreatePanel(parentFrame)
 
     self.footerInfo = createText(footer, "", 11, PALETTE.text, "LEFT")
     self.footerInfo:SetPoint("LEFT", footer, "LEFT", 10, 0)
-    self.footerInfo:SetPoint("RIGHT", footer, "RIGHT", -260, 0)
+    self.footerInfo:SetPoint("RIGHT", footer, "RIGHT", -262, 0)
+
+    self.buyBtn = createButton(footer, "Comprar Buyout", 122, 22, function()
+        if UI.selectedRow then
+            UI:OpenBuyConfirmation(UI.selectedRow)
+        end
+    end, "primary")
+    self.buyBtn:SetPoint("RIGHT", footer, "RIGHT", -8, 0)
+    if type(self.buyBtn.SetMotionScriptsWhileDisabled) == "function" then
+        self.buyBtn:SetMotionScriptsWhileDisabled(true)
+    end
+    attachSimpleTooltip(self.buyBtn, "Comprar Direto (Buyout)", function(btn)
+        if btn._disabledReason then
+            return btn._disabledReason
+        end
+        return "Abre diálogo de confirmação com validação do leilão antes de enviar a compra."
+    end)
+
+    self.selectInAHBtn = createButton(footer, "Selecionar na AH", 120, 22, function()
+        if UI.selectedRow then
+            UI:SelectRowInAH(UI.selectedRow)
+        end
+    end)
+    self.selectInAHBtn:SetPoint("RIGHT", self.buyBtn, "LEFT", -6, 0)
+    attachSimpleTooltip(self.selectInAHBtn, "Selecionar na AH", "Abre este item diretamente na aba de busca nativa da Auction House.")
 
     panel:SetScript("OnHide", function()
-        UI:ClosePopups()
+        UI:ClosePopups(true)
         if UI.textSearchBox then
             UI.textSearchBox:ClearFocus()
         end
+        if UI.minLevelBox then UI.minLevelBox:ClearFocus() end
+        if UI.maxLevelBox then UI.maxLevelBox:ClearFocus() end
+        if UI.maxGoldBox then UI.maxGoldBox:ClearFocus() end
     end)
 
     -- Dismiss open dropdowns cleanly when clicking outside them.
@@ -1249,7 +1886,13 @@ function UI:CreatePanel(parentFrame)
     if self.sortAscending == nil then
         self.sortAscending = true
     end
+    self.filters.minLevel = Database:GetSetting("minLevel") or 0
+    self.filters.maxLevel = Database:GetSetting("maxLevel") or 60
+    self.filters.minQuality = Database:GetSetting("minQuality") or 0
+    self.filters.maxBuyoutGold = Database:GetSetting("maxBuyoutGold") or 0
+    self.filters.onlyBuyout = Database:GetSetting("onlyBuyout") == true
 
+    self:SyncInputsFromFilters()
     self:RefreshFilterControls()
     self:RefreshHeaderIndicators()
     self:RenderProgress()
@@ -1387,10 +2030,14 @@ function UI:Init()
             end)
         end)
         ns:RegisterEventHandler("AUCTION_HOUSE_CLOSED", "UI", function()
-            UI:ClosePopups()
+            UI:ClosePopups(true)
             if UI.panel then
                 UI.panel:Hide()
             end
+        end)
+        ns:RegisterEventHandler("PLAYER_REGEN_DISABLED", "UI", function()
+            UI:ClosePopups(true)
+            UI:RenderFooter()
         end)
     end
 end

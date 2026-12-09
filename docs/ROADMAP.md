@@ -22,6 +22,6 @@ O desenvolvimento deve seguir as fases abaixo em ordem. Ao concluir cada fase, a
 - [x] Implementar barra de progresso, controles do scan e tabela ordenável de resultados com tooltip.
 
 ## Fase 4 — Polimento, Extras e Testes
-- [ ] Implementar recursos extras aprovados na Fase 0 (presets, filtros auxiliares, compra com confirmação).
-- [ ] Adicionar comandos `/slash` úteis para abrir configuração e testar o parser em debug.
-- [ ] Entregar um checklist curto de testes in-game.
+- [x] Implementar recursos extras aprovados na Fase 0 (presets, filtros auxiliares, compra com confirmação).
+- [x] Adicionar comandos `/slash` úteis para abrir configuração e testar o parser em debug.
+- [x] Entregar um checklist curto de testes in-game.

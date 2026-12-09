@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "0.3.0"
+ns.VERSION = "1.0.0"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}
@@ -73,6 +73,9 @@ local function handleSlashCommand(rawInput)
 
     if cmd == "help" or cmd == "?" then
         ns:Print("Enchanted Gear Finder v" .. ns.VERSION .. " — Comandos disponíveis:")
+        ns:Print("  |cffffd100/egf|r — Abre/alterna a aba Enchanted Gear Finder na Auction House")
+        ns:Print("  |cffffd100/egf config [opção on|off]|r — Exibe/ajusta configurações (sound, matchsound, autolearn, debug)")
+        ns:Print("  |cffffd100/egf preset [nome]|r — Lista ou carrega um preset salvo")
         ns:Print("  |cffffd100/egf scan [all|weapons|armor]|r — Inicia scan paginado na AH (com a AH aberta)")
         ns:Print("  |cffffd100/egf pause|r / |cffffd100/egf resume|r / |cffffd100/egf stop|r — Controla o scan em andamento")
         ns:Print("  |cffffd100/egf results [limite]|r — Lista os itens encantados encontrados no último scan")
@@ -83,6 +86,87 @@ local function handleSlashCommand(rawInput)
         ns:Print("  |cffffd100/egf debug|r — Liga/desliga logs de debug")
         ns:Print("  |cffffd100/egf reset confirm|r — Limpa o cache de encantamentos aprendidos")
         ns:Print("  |cffffd100/egf resetui|r — Reseta posição/preferências visuais da janela")
+        return
+    end
+
+    if cmd == "config" or cmd == "options" or cmd == "settings" then
+        local optKey, optVal = rest:match("^(%S+)%s*(.*)$")
+        optKey = (optKey or ""):lower()
+        optVal = (optVal or ""):lower()
+
+        local boolMap = {
+            sound = "soundOnFinish",
+            matchsound = "soundOnTargetMatch",
+            autolearn = "autoLearnEnchants",
+            debug = "debug",
+            onlybuyout = "onlyBuyout",
+        }
+
+        if optKey == "" then
+            ns:Print("Configurações atuais (use |cffffd100/egf config <opção> on|off|r):")
+            ns:Print(string.format(
+                "  sound (fim do scan): %s | matchsound (ao encontrar match): %s",
+                Database:GetSetting("soundOnFinish") and "|cff00ff00ON|r" or "|cffff6666OFF|r",
+                Database:GetSetting("soundOnTargetMatch") and "|cff00ff00ON|r" or "|cffff6666OFF|r"
+            ))
+            ns:Print(string.format(
+                "  autolearn (encantamentos custom): %s | onlybuyout: %s | debug: %s",
+                Database:GetSetting("autoLearnEnchants") and "|cff00ff00ON|r" or "|cffff6666OFF|r",
+                Database:GetSetting("onlyBuyout") and "|cff00ff00ON|r" or "|cffff6666OFF|r",
+                Database:GetSetting("debug") and "|cff00ff00ON|r" or "|cffff6666OFF|r"
+            ))
+            if ns.UI and Compat.IsAHOpen() then
+                ns.UI:SelectTab()
+            end
+            return
+        end
+
+        local settingName = boolMap[optKey]
+        if not settingName then
+            ns:Print("Opção inválida '" .. optKey .. "'. Opções: sound, matchsound, autolearn, onlybuyout, debug.")
+            return
+        end
+
+        local newVal
+        if optVal == "on" or optVal == "true" or optVal == "1" or optVal == "sim" then
+            newVal = true
+        elseif optVal == "off" or optVal == "false" or optVal == "0" or optVal == "nao" or optVal == "não" then
+            newVal = false
+        else
+            newVal = not Database:GetSetting(settingName)
+        end
+
+        Database:SetSetting(settingName, newVal)
+        if settingName == "onlyBuyout" and ns.UI then
+            ns.UI:SetOnlyBuyout(newVal)
+        elseif ns.UI then
+            ns.UI:RefreshFilterControls()
+        end
+        ns:Print("Configuração |cffffd100" .. optKey .. "|r definida para: " .. (newVal and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+        return
+    end
+
+    if cmd == "preset" or cmd == "presets" then
+        if rest == "" then
+            local presets = Database:GetPresets()
+            if #presets == 0 then
+                ns:Print("Nenhum preset salvo. Use a aba Enchanted na AH e clique em 'Salvar' para criar um.")
+                return
+            end
+            ns:Print(string.format("Presets salvos (%d) — carregue com |cffffd100/egf preset <nome>|r:", #presets))
+            for _, p in ipairs(presets) do
+                ns:Print("  - |cff33ff99" .. p.name .. "|r")
+            end
+            return
+        end
+        if ns.UI then
+            local ok, err = ns.UI:LoadPreset(rest)
+            if ok then
+                ns:Print("Preset carregado: |cff33ff99" .. rest .. "|r")
+            else
+                ns:Print("|cffff8888" .. tostring(err) .. "|r")
+            end
+        end
         return
     end
 
@@ -174,9 +258,10 @@ local function handleSlashCommand(rawInput)
             stats.sessionNewCount, stats.favoriteCount, stats.presetCount
         ))
         ns:Print(string.format(
-            "Módulos: Parser=%s | Scanner=%s | UI=%s",
+            "Módulos: Parser=%s | Scanner=%s (%s) | UI=%s",
             tostring(ns.EnchantParser ~= nil),
             tostring(ns.Scanner ~= nil),
+            ns.Scanner and tostring(ns.Scanner.state) or "N/A",
             tostring(ns.UI ~= nil)
         ))
         return
