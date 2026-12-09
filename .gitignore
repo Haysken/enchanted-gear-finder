@@ -1,0 +1,29 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Environment & Secrets
+.env
+.env.*
+*.pem
+*.key
+*.secret
+
+# Logs & temporary files
+*.log
+tmp/
+temp/
+*.tmp
+*.bak
+
+# WoW SavedVariables / local packaging artifacts
+*.zip
+*.tar.gz
+dist/
+build/
