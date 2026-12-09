@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "0.1.0"
+ns.VERSION = "0.2.0"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}
@@ -73,13 +73,90 @@ local function handleSlashCommand(rawInput)
 
     if cmd == "help" or cmd == "?" then
         ns:Print("Enchanted Gear Finder v" .. ns.VERSION .. " — Comandos disponíveis:")
+        ns:Print("  |cffffd100/egf scan [all|weapons|armor]|r — Inicia scan paginado na AH (com a AH aberta)")
+        ns:Print("  |cffffd100/egf pause|r / |cffffd100/egf resume|r / |cffffd100/egf stop|r — Controla o scan em andamento")
+        ns:Print("  |cffffd100/egf results [limite]|r — Lista os itens encantados encontrados no último scan")
         ns:Print("  |cffffd100/egf test <itemLink>|r — Testa detecção de enchantId + tooltip (use Shift+Click num item)")
         ns:Print("  |cffffd100/egf testid <enchantId>|r — Consulta um enchantId no catálogo")
         ns:Print("  |cffffd100/egf catalog [busca]|r — Lista estatísticas e encantamentos conhecidos/aprendidos")
-        ns:Print("  |cffffd100/egf status|r — Mostra informações do cliente, APIs e módulos")
+        ns:Print("  |cffffd100/egf status|r — Mostra informações do cliente, APIs, scanner e módulos")
         ns:Print("  |cffffd100/egf debug|r — Liga/desliga logs de debug")
         ns:Print("  |cffffd100/egf reset confirm|r — Limpa o cache de encantamentos aprendidos")
         ns:Print("  |cffffd100/egf resetui|r — Reseta posição/preferências visuais da janela")
+        return
+    end
+
+    if cmd == "scan" then
+        if not ns.Scanner then
+            ns:Print("Scanner não carregado.")
+            return
+        end
+        local mode = rest:lower()
+        local filter = { anyEnchant = true }
+        if mode == "weapons" or mode == "weapon" or mode == "armas" then
+            filter.classFilter = ns.Scanner.CLASS_WEAPON
+        elseif mode == "armor" or mode == "armaduras" then
+            filter.classFilter = ns.Scanner.CLASS_ARMOR
+        end
+        local ok, reason = ns.Scanner:Start(filter)
+        if ok then
+            ns:Print("Scan iniciado (" .. (mode ~= "" and mode or "all equipment") .. ").")
+        else
+            ns:Print("|cffff8888Não foi possível iniciar o scan:|r " .. tostring(reason))
+        end
+        return
+    end
+
+    if cmd == "pause" then
+        if ns.Scanner and ns.Scanner:Pause() then
+            ns:Print("Scan pausado. Use |cffffd100/egf resume|r para continuar.")
+        else
+            ns:Print("Nenhum scan ativo para pausar.")
+        end
+        return
+    end
+
+    if cmd == "resume" then
+        if ns.Scanner then
+            local ok, reason = ns.Scanner:Resume()
+            if ok then
+                ns:Print("Scan retomado.")
+            else
+                ns:Print("|cffff8888" .. tostring(reason) .. "|r")
+            end
+        end
+        return
+    end
+
+    if cmd == "stop" or cmd == "cancel" then
+        if ns.Scanner and ns.Scanner:Cancel() then
+            ns:Print("Scan cancelado.")
+        else
+            ns:Print("Nenhum scan em andamento.")
+        end
+        return
+    end
+
+    if cmd == "results" then
+        if not ns.Scanner then
+            ns:Print("Scanner não carregado.")
+            return
+        end
+        local limit = tonumber(rest) or 15
+        local list = ns.Scanner:FilterResults({ anyEnchant = true }, "buyout", true)
+        ns:Print(string.format("Resultados encantados encontrados: %d (mostrando até %d):", #list, limit))
+        for i = 1, math.min(#list, limit) do
+            local row = list[i]
+            local priceText = row.hasBuyout and Compat.FormatMoney(row.buyoutAmount, true)
+                or ("Bid " .. Compat.FormatMoney(row.bidAmount, true))
+            ns:Print(string.format(
+                "  %d. %s | |cff00ff00%s|r | %s",
+                i,
+                row.itemLink or row.itemName,
+                row.enchantName or ("Enchant #" .. tostring(row.enchantId)),
+                priceText
+            ))
+        end
         return
     end
 
@@ -256,6 +333,9 @@ local function initBootstrap()
             end
         elseif event == "PLAYER_LOGIN" then
             Database:EnsureInit()
+            if ns.Scanner and type(ns.Scanner.AttachHooks) == "function" then
+                ns.Scanner:AttachHooks()
+            end
             ns:Debug("Enchanted Gear Finder carregado (v" .. ns.VERSION .. ").")
         end
         dispatchEvent(event, ...)

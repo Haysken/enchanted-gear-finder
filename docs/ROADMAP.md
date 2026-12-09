@@ -12,9 +12,9 @@ O desenvolvimento deve seguir as fases abaixo em ordem. Ao concluir cada fase, a
 - [x] Implementar `EnchantParser.lua` (`enchantId` + `GameTooltip` oculto + aprendizado automático de encantamentos).
 
 ## Fase 2 — Motor de Scan Paginado
-- [ ] Implementar `Scanner.lua` com controle de estado (Idle, Scanning, Paused, Done).
-- [ ] Integrar filtros de categoria/subcategoria de armas e gear diretamente na query da AH.
-- [ ] Garantir tratamento seguro para fechamento da AH e itens não cacheados.
+- [x] Implementar `Scanner.lua` com controle de estado (Idle, Scanning, Paused, Done).
+- [x] Integrar filtros de categoria/subcategoria de armas e gear diretamente na query da AH.
+- [x] Garantir tratamento seguro para fechamento da AH e itens não cacheados.
 
 ## Fase 3 — Interface e Filtros
 - [ ] Construir `UI.lua` acoplada/integrada à Auction House.

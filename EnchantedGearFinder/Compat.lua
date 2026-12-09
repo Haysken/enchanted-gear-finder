@@ -271,4 +271,38 @@ function Compat.CopyShallow(source)
     return result
 end
 
+function Compat.IsAHOpen()
+    local frame = AuctionHouseFrame or AuctionFrame
+    if not frame or type(frame.IsShown) ~= "function" then
+        return false
+    end
+    return Compat.SafeCall(frame.IsShown, frame) == true
+end
+
+function Compat.After(delay, callback)
+    if type(callback) ~= "function" then
+        return
+    end
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(delay or 0, callback)
+    end
+end
+
+function Compat.PlayAlertSound(kind)
+    if type(PlaySound) ~= "function" then
+        return
+    end
+    local soundId
+    if SOUNDKIT then
+        if kind == "match" then
+            soundId = SOUNDKIT.AUCTION_WINDOW_OPEN or SOUNDKIT.IG_QUEST_LIST_COMPLETE or SOUNDKIT.READY_CHECK
+        else
+            soundId = SOUNDKIT.READY_CHECK or SOUNDKIT.IG_QUEST_LIST_COMPLETE
+        end
+    end
+    if soundId then
+        pcall(PlaySound, soundId, "Master")
+    end
+end
+
 ns._addonName = addonName
