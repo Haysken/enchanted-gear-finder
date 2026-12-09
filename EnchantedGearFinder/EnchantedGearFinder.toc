@@ -2,7 +2,7 @@
 ## Title: Enchanted Gear Finder
 ## Notes: Scans the WoW Forever Auction House exclusively for enchanted weapons and gear, with automatic custom enchant discovery.
 ## Author: Haysken
-## Version: 0.2.0
+## Version: 0.3.0
 ## SavedVariables: EnchantedGearFinderDB
 ## Category-enUS: Auctions
 ## Category-ptBR: Leilões
@@ -11,4 +11,5 @@ Compat.lua
 Database.lua
 EnchantParser.lua
 Scanner.lua
+UI.lua
 Core.lua

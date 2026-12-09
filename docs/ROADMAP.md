@@ -17,9 +17,9 @@ O desenvolvimento deve seguir as fases abaixo em ordem. Ao concluir cada fase, a
 - [x] Garantir tratamento seguro para fechamento da AH e itens não cacheados.
 
 ## Fase 3 — Interface e Filtros
-- [ ] Construir `UI.lua` acoplada/integrada à Auction House.
-- [ ] Adicionar seletor pesquisável de encantamentos, texto livre e filtros de arma/gear/slot.
-- [ ] Implementar barra de progresso, controles do scan e tabela ordenável de resultados com tooltip.
+- [x] Construir `UI.lua` acoplada/integrada à Auction House.
+- [x] Adicionar seletor pesquisável de encantamentos, texto livre e filtros de arma/gear/slot.
+- [x] Implementar barra de progresso, controles do scan e tabela ordenável de resultados com tooltip.
 
 ## Fase 4 — Polimento, Extras e Testes
 - [ ] Implementar recursos extras aprovados na Fase 0 (presets, filtros auxiliares, compra com confirmação).

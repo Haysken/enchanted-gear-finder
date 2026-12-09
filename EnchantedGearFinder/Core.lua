@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "0.2.0"
+ns.VERSION = "0.3.0"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}
@@ -335,6 +335,9 @@ local function initBootstrap()
             Database:EnsureInit()
             if ns.Scanner and type(ns.Scanner.AttachHooks) == "function" then
                 ns.Scanner:AttachHooks()
+            end
+            if ns.UI and type(ns.UI.Init) == "function" then
+                ns.UI:Init()
             end
             ns:Debug("Enchanted Gear Finder carregado (v" .. ns.VERSION .. ").")
         end

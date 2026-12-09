@@ -21,12 +21,13 @@ Addon dedicado para a **Auction House** de **World of Warcraft: Forever (`1.60.1
 - `docs/PROJECT_SPEC.md` — Especificação funcional e requisitos técnicos.
 - `docs/ROADMAP.md` — Acompanhamento incremental das fases de implementação.
 - `docs/GIT_WORKFLOW.md` — Padrões de commits, branches e sincronização com GitHub.
-- `EnchantedGearFinder/` — Código-fonte do addon (`EnchantedGearFinder.toc`, `Compat.lua`, `Database.lua`, `EnchantParser.lua`, `Scanner.lua`, `Core.lua`).
-- `tests/` — Testes unitários automatizados em Lua 5.1 (`test_phase1.lua`, `test_phase2.lua`).
+- `EnchantedGearFinder/` — Código-fonte do addon (`EnchantedGearFinder.toc`, `Compat.lua`, `Database.lua`, `EnchantParser.lua`, `Scanner.lua`, `UI.lua`, `Core.lua`).
+- `tests/` — Testes unitários automatizados em Lua 5.1 (`test_phase1.lua`, `test_phase2.lua`, `test_phase3.lua`).
 
 ## Status Atual
 
 - **Fase 0:** Concluída.
 - **Fase 1 (Fundação e Parser de Encantamentos):** Concluída (15/15 testes Lua 5.1 passando).
-- **Fase 2 (Motor de Scan Paginado):** Concluída (9/9 testes Lua 5.1 passando; total 24/24).
-- **Próximo passo:** Fase 3 — Interface e Filtros (`UI.lua` integrada à `AuctionHouseFrame`).
+- **Fase 2 (Motor de Scan Paginado):** Concluída (9/9 testes Lua 5.1 passando).
+- **Fase 3 (Interface e Filtros):** Concluída (8/8 testes Lua 5.1 passando; total 32/32).
+- **Próximo passo:** Fase 4 — Polimento, Extras (presets, filtros auxiliares, compra segura com confirmação, alerta sonoro) e checklist de testes in-game.
