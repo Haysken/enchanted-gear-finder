@@ -416,6 +416,7 @@ function EnchantParser:Resolve(itemLink, options)
             enchantId = enchantId,
             name = learned.name,
             builtinName = builtin and builtin.name or nil,
+            recipeName = builtin and builtin.recipe or nil,
             source = "learned",
             method = learned.source,
             isNew = Database:IsSessionNew(enchantId),
@@ -436,6 +437,7 @@ function EnchantParser:Resolve(itemLink, options)
             enchantId = enchantId,
             name = scannedName,
             builtinName = builtin and builtin.name or nil,
+            recipeName = builtin and builtin.recipe or nil,
             source = "tooltip",
             method = method,
             isNew = wasNew or Database:IsSessionNew(enchantId),
@@ -444,12 +446,13 @@ function EnchantParser:Resolve(itemLink, options)
         }
     end
 
-    -- Layer 1 fallback: Built-in Classic catalog resolves even if tooltip wasn't cached yet.
+    -- Layer 1 fallback: Built-in Classic/Forever catalog resolves even if tooltip wasn't cached yet.
     if builtin then
         return {
             enchantId = enchantId,
             name = builtin.name,
             builtinName = builtin.name,
+            recipeName = builtin.recipe,
             source = "builtin",
             method = "builtin_table",
             isNew = false,
@@ -513,13 +516,14 @@ function EnchantParser:MatchesFilter(resolved, filter)
         return false
     end
 
-    -- 2. Check optional partial text query against live name, builtin alias, and enchantId.
+    -- 2. Check optional partial text query against live name, builtin alias, recipe name, and enchantId.
     local query = Compat.CleanText(filter.textQuery or ""):lower()
     if query ~= "" then
         local nameMatch = resolved.name and resolved.name:lower():find(query, 1, true) ~= nil
         local builtinMatch = resolved.builtinName and resolved.builtinName:lower():find(query, 1, true) ~= nil
+        local recipeMatch = resolved.recipeName and resolved.recipeName:lower():find(query, 1, true) ~= nil
         local idMatch = tostring(resolved.enchantId):find(query, 1, true) ~= nil
-        if not (nameMatch or builtinMatch or idMatch) then
+        if not (nameMatch or builtinMatch or recipeMatch or idMatch) then
             return false
         end
     end

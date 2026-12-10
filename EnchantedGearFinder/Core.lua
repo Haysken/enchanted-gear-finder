@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "1.0.0"
+ns.VERSION = "1.1.0"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}
@@ -52,7 +52,7 @@ local function dispatchEvent(event, ...)
     for key, handler in pairs(bucket) do
         local ok, err = pcall(handler, ...)
         if not ok then
-            ns:Print("|cffff5555Erro no handler " .. tostring(event) .. "/" .. tostring(key) .. ":|r " .. tostring(err))
+            ns:Print("|cffff5555Event handler error (" .. tostring(event) .. "/" .. tostring(key) .. "):|r " .. tostring(err))
         end
     end
 end
@@ -72,20 +72,53 @@ local function handleSlashCommand(rawInput)
     end
 
     if cmd == "help" or cmd == "?" then
-        ns:Print("Enchanted Gear Finder v" .. ns.VERSION .. " — Comandos disponíveis:")
-        ns:Print("  |cffffd100/egf|r — Abre/alterna a aba Enchanted Gear Finder na Auction House")
-        ns:Print("  |cffffd100/egf config [opção on|off]|r — Exibe/ajusta configurações (sound, matchsound, autolearn, debug)")
-        ns:Print("  |cffffd100/egf preset [nome]|r — Lista ou carrega um preset salvo")
-        ns:Print("  |cffffd100/egf scan [all|weapons|armor]|r — Inicia scan paginado na AH (com a AH aberta)")
-        ns:Print("  |cffffd100/egf pause|r / |cffffd100/egf resume|r / |cffffd100/egf stop|r — Controla o scan em andamento")
-        ns:Print("  |cffffd100/egf results [limite]|r — Lista os itens encantados encontrados no último scan")
-        ns:Print("  |cffffd100/egf test <itemLink>|r — Testa detecção de enchantId + tooltip (use Shift+Click num item)")
-        ns:Print("  |cffffd100/egf testid <enchantId>|r — Consulta um enchantId no catálogo")
-        ns:Print("  |cffffd100/egf catalog [busca]|r — Lista estatísticas e encantamentos conhecidos/aprendidos")
-        ns:Print("  |cffffd100/egf status|r — Mostra informações do cliente, APIs, scanner e módulos")
-        ns:Print("  |cffffd100/egf debug|r — Liga/desliga logs de debug")
-        ns:Print("  |cffffd100/egf reset confirm|r — Limpa o cache de encantamentos aprendidos")
-        ns:Print("  |cffffd100/egf resetui|r — Reseta posição/preferências visuais da janela")
+        ns:Print("Enchanted Gear Finder v" .. ns.VERSION .. " — Commands:")
+        ns:Print("  |cffffd100/egf|r — Open/toggle the Enchanted tab in the Auction House")
+        ns:Print("  |cffffd100/egf config [option on|off]|r — Open settings or toggle sound, matchsound, autolearn, onlybuyout, debug")
+        ns:Print("  |cffffd100/egf theme [classic|obsidian|arcane|parchment]|r — Switch UI theme live")
+        ns:Print("  |cffffd100/egf mode [turbo|live]|r — Switch scan mode (Turbo Full AH ~3s vs Live Filtered)")
+        ns:Print("  |cffffd100/egf preset [name]|r — List or load a saved search preset")
+        ns:Print("  |cffffd100/egf scan [all|weapons|armor]|r — Start scan in the Auction House")
+        ns:Print("  |cffffd100/egf pause|r / |cffffd100/egf resume|r / |cffffd100/egf stop|r — Control active scan")
+        ns:Print("  |cffffd100/egf results [limit]|r — Print enchanted results from the last scan")
+        ns:Print("  |cffffd100/egf test <itemLink>|r — Test enchantId + tooltip parser (Shift+Click an item)")
+        ns:Print("  |cffffd100/egf testid <enchantId>|r — Look up an enchantId in the catalog")
+        ns:Print("  |cffffd100/egf catalog [query]|r — Show catalog stats and search known/learned enchants")
+        ns:Print("  |cffffd100/egf status|r — Show client build, APIs, scanner state, and modules")
+        ns:Print("  |cffffd100/egf debug|r — Toggle debug chat logging")
+        ns:Print("  |cffffd100/egf reset confirm|r — Clear learned custom enchant cache")
+        ns:Print("  |cffffd100/egf resetui|r — Reset UI scroll/popups")
+        return
+    end
+
+    if cmd == "theme" then
+        local key = rest:lower()
+        if key == "" then
+            ns:Print("Current theme: |cffffd100" .. tostring(Database:GetSetting("theme")) .. "|r — Available: classic, obsidian, arcane, parchment")
+            return
+        end
+        if ns.UI then
+            local ok, err = ns.UI:SetTheme(key)
+            if ok then
+                ns:Print("UI theme switched to: |cff33ff99" .. ns.UI.THEMES[key].name .. "|r")
+            else
+                ns:Print("|cffff8888" .. tostring(err) .. "|r (Options: classic, obsidian, arcane, parchment)")
+            end
+        end
+        return
+    end
+
+    if cmd == "mode" then
+        local mode = rest:lower()
+        if mode ~= "turbo" and mode ~= "live" then
+            ns:Print("Current scan mode: |cffffd100" .. tostring(Database:GetSetting("scanMode")) .. "|r — Use /egf mode turbo or /egf mode live")
+            return
+        end
+        Database:SetSetting("scanMode", mode)
+        if ns.UI then
+            ns.UI:RefreshFilterControls()
+        end
+        ns:Print("Scan mode set to: |cff33ff99" .. mode .. "|r")
         return
     end
 
@@ -103,34 +136,37 @@ local function handleSlashCommand(rawInput)
         }
 
         if optKey == "" then
-            ns:Print("Configurações atuais (use |cffffd100/egf config <opção> on|off|r):")
+            ns:Print("Current settings (use |cffffd100/egf config <option> on|off|r):")
             ns:Print(string.format(
-                "  sound (fim do scan): %s | matchsound (ao encontrar match): %s",
+                "  theme: %s | mode: %s | sound: %s | matchsound: %s",
+                tostring(Database:GetSetting("theme")),
+                tostring(Database:GetSetting("scanMode")),
                 Database:GetSetting("soundOnFinish") and "|cff00ff00ON|r" or "|cffff6666OFF|r",
                 Database:GetSetting("soundOnTargetMatch") and "|cff00ff00ON|r" or "|cffff6666OFF|r"
             ))
             ns:Print(string.format(
-                "  autolearn (encantamentos custom): %s | onlybuyout: %s | debug: %s",
+                "  autolearn: %s | onlybuyout: %s | debug: %s",
                 Database:GetSetting("autoLearnEnchants") and "|cff00ff00ON|r" or "|cffff6666OFF|r",
                 Database:GetSetting("onlyBuyout") and "|cff00ff00ON|r" or "|cffff6666OFF|r",
                 Database:GetSetting("debug") and "|cff00ff00ON|r" or "|cffff6666OFF|r"
             ))
             if ns.UI and Compat.IsAHOpen() then
                 ns.UI:SelectTab()
+                ns.UI:OpenSettings()
             end
             return
         end
 
         local settingName = boolMap[optKey]
         if not settingName then
-            ns:Print("Opção inválida '" .. optKey .. "'. Opções: sound, matchsound, autolearn, onlybuyout, debug.")
+            ns:Print("Unknown option '" .. optKey .. "'. Valid options: sound, matchsound, autolearn, onlybuyout, debug.")
             return
         end
 
         local newVal
-        if optVal == "on" or optVal == "true" or optVal == "1" or optVal == "sim" then
+        if optVal == "on" or optVal == "true" or optVal == "1" or optVal == "yes" then
             newVal = true
-        elseif optVal == "off" or optVal == "false" or optVal == "0" or optVal == "nao" or optVal == "não" then
+        elseif optVal == "off" or optVal == "false" or optVal == "0" or optVal == "no" then
             newVal = false
         else
             newVal = not Database:GetSetting(settingName)
@@ -141,8 +177,11 @@ local function handleSlashCommand(rawInput)
             ns.UI:SetOnlyBuyout(newVal)
         elseif ns.UI then
             ns.UI:RefreshFilterControls()
+            if ns.UI.settingsDialog and ns.UI.settingsDialog:IsShown() then
+                ns.UI:RefreshSettingsDialog()
+            end
         end
-        ns:Print("Configuração |cffffd100" .. optKey .. "|r definida para: " .. (newVal and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+        ns:Print("Setting |cffffd100" .. optKey .. "|r set to: " .. (newVal and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
         return
     end
 
@@ -150,10 +189,10 @@ local function handleSlashCommand(rawInput)
         if rest == "" then
             local presets = Database:GetPresets()
             if #presets == 0 then
-                ns:Print("Nenhum preset salvo. Use a aba Enchanted na AH e clique em 'Salvar' para criar um.")
+                ns:Print("No presets saved yet. Configure filters in the Enchanted AH tab and click 'Save'.")
                 return
             end
-            ns:Print(string.format("Presets salvos (%d) — carregue com |cffffd100/egf preset <nome>|r:", #presets))
+            ns:Print(string.format("Saved presets (%d) — load with |cffffd100/egf preset <name>|r:", #presets))
             for _, p in ipairs(presets) do
                 ns:Print("  - |cff33ff99" .. p.name .. "|r")
             end
@@ -162,7 +201,7 @@ local function handleSlashCommand(rawInput)
         if ns.UI then
             local ok, err = ns.UI:LoadPreset(rest)
             if ok then
-                ns:Print("Preset carregado: |cff33ff99" .. rest .. "|r")
+                ns:Print("Loaded preset: |cff33ff99" .. rest .. "|r")
             else
                 ns:Print("|cffff8888" .. tostring(err) .. "|r")
             end
@@ -172,30 +211,37 @@ local function handleSlashCommand(rawInput)
 
     if cmd == "scan" then
         if not ns.Scanner then
-            ns:Print("Scanner não carregado.")
+            ns:Print("Scanner module not loaded.")
             return
         end
-        local mode = rest:lower()
+        local modeArg = rest:lower()
         local filter = { anyEnchant = true }
-        if mode == "weapons" or mode == "weapon" or mode == "armas" then
+        local reqMode = nil
+        if modeArg == "weapons" or modeArg == "weapon" then
             filter.classFilter = ns.Scanner.CLASS_WEAPON
-        elseif mode == "armor" or mode == "armaduras" then
+            reqMode = ns.Scanner.MODE.LIVE
+        elseif modeArg == "armor" then
             filter.classFilter = ns.Scanner.CLASS_ARMOR
+            reqMode = ns.Scanner.MODE.LIVE
+        elseif modeArg == "turbo" then
+            reqMode = ns.Scanner.MODE.TURBO
+        elseif modeArg == "live" then
+            reqMode = ns.Scanner.MODE.LIVE
         end
-        local ok, reason = ns.Scanner:Start(filter)
+        local ok, reason = ns.Scanner:Start(filter, reqMode)
         if ok then
-            ns:Print("Scan iniciado (" .. (mode ~= "" and mode or "all equipment") .. ").")
+            ns:Print("Scan started (" .. tostring(ns.Scanner.activeMode) .. ").")
         else
-            ns:Print("|cffff8888Não foi possível iniciar o scan:|r " .. tostring(reason))
+            ns:Print("|cffff8888Could not start scan:|r " .. tostring(reason))
         end
         return
     end
 
     if cmd == "pause" then
         if ns.Scanner and ns.Scanner:Pause() then
-            ns:Print("Scan pausado. Use |cffffd100/egf resume|r para continuar.")
+            ns:Print("Scan paused. Use |cffffd100/egf resume|r to continue.")
         else
-            ns:Print("Nenhum scan ativo para pausar.")
+            ns:Print("No active scan to pause.")
         end
         return
     end
@@ -204,7 +250,7 @@ local function handleSlashCommand(rawInput)
         if ns.Scanner then
             local ok, reason = ns.Scanner:Resume()
             if ok then
-                ns:Print("Scan retomado.")
+                ns:Print("Scan resumed.")
             else
                 ns:Print("|cffff8888" .. tostring(reason) .. "|r")
             end
@@ -214,21 +260,21 @@ local function handleSlashCommand(rawInput)
 
     if cmd == "stop" or cmd == "cancel" then
         if ns.Scanner and ns.Scanner:Cancel() then
-            ns:Print("Scan cancelado.")
+            ns:Print("Scan cancelled.")
         else
-            ns:Print("Nenhum scan em andamento.")
+            ns:Print("No scan in progress.")
         end
         return
     end
 
     if cmd == "results" then
         if not ns.Scanner then
-            ns:Print("Scanner não carregado.")
+            ns:Print("Scanner module not loaded.")
             return
         end
         local limit = tonumber(rest) or 15
         local list = ns.Scanner:FilterResults({ anyEnchant = true }, "buyout", true)
-        ns:Print(string.format("Resultados encantados encontrados: %d (mostrando até %d):", #list, limit))
+        ns:Print(string.format("Enchanted results found: %d (showing up to %d):", #list, limit))
         for i = 1, math.min(#list, limit) do
             local row = list[i]
             local priceText = row.hasBuyout and Compat.FormatMoney(row.buyoutAmount, true)
@@ -248,21 +294,23 @@ local function handleSlashCommand(rawInput)
         local info = Compat.GetBuildInfoSummary()
         local stats = Database:GetCatalogStats()
         ns:Print(string.format(
-            "Cliente %s (build %s, Interface %d, %s) | C_AuctionHouse=%s | C_TooltipInfo=%s",
+            "Client %s (build %s, Interface %d, %s) | C_AuctionHouse=%s | C_TooltipInfo=%s",
             info.version, info.build, info.interface, info.locale,
             tostring(info.hasModernAH), tostring(info.hasTooltipInfo)
         ))
         ns:Print(string.format(
-            "Catálogo: %d total (%d base, %d custom aprendidos, %d novos na sessão, %d favoritos, %d presets)",
+            "Catalog: %d total (%d built-in, %d custom learned, %d new this session, %d favorites, %d presets)",
             stats.totalUniqueCount, stats.builtinCount, stats.customLearnedCount,
             stats.sessionNewCount, stats.favoriteCount, stats.presetCount
         ))
         ns:Print(string.format(
-            "Módulos: Parser=%s | Scanner=%s (%s) | UI=%s",
+            "Modules: Parser=%s | Scanner=%s (%s, mode=%s) | UI=%s (theme=%s)",
             tostring(ns.EnchantParser ~= nil),
             tostring(ns.Scanner ~= nil),
             ns.Scanner and tostring(ns.Scanner.state) or "N/A",
-            tostring(ns.UI ~= nil)
+            tostring(Database:GetSetting("scanMode")),
+            tostring(ns.UI ~= nil),
+            tostring(Database:GetSetting("theme"))
         ))
         return
     end
@@ -270,37 +318,36 @@ local function handleSlashCommand(rawInput)
     if cmd == "debug" then
         local nextState = not Database:GetSetting("debug")
         Database:SetSetting("debug", nextState)
-        ns:Print("Modo debug: " .. (nextState and "|cff00ff00ATIVADO|r" or "|cffff6666DESATIVADO|r"))
+        ns:Print("Debug mode: " .. (nextState and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
         return
     end
 
     if cmd == "test" then
-        -- Preserve raw hyperlink (Compat.CleanText strips |Hitem:...|h), so extract directly from rawInput!
         local rawArg = (rawInput or ""):match("^%s*%S+%s*(.-)%s*$") or ""
         if rawArg == "" then
-            ns:Print("Uso: /egf test <Shift+Click em um item ou item:itemID:enchantID>")
+            ns:Print("Usage: /egf test <Shift+Click an item or item:itemID:enchantID>")
             return
         end
         if not ns.EnchantParser then
-            ns:Print("EnchantParser não carregado.")
+            ns:Print("EnchantParser not loaded.")
             return
         end
         local parsed = ns.EnchantParser:ParseItemString(rawArg)
         if not parsed then
-            ns:Print("Não foi possível extrair um itemString válido de: " .. Compat.CleanText(rawArg))
+            ns:Print("Could not parse a valid itemString from: " .. Compat.CleanText(rawArg))
             return
         end
         if parsed.enchantId <= 0 then
-            ns:Print(string.format("Item %d analisado: |cffff8888SEM encantamento|r (enchantId = 0).", parsed.itemId))
+            ns:Print(string.format("Item %d parsed: |cffff8888NOT enchanted|r (enchantId = 0).", parsed.itemId))
             return
         end
         local resolved = ns.EnchantParser:Resolve(rawArg, { forceTooltip = true })
         if not resolved then
-            ns:Print(string.format("Item %d (enchantId=%d): não resolvido.", parsed.itemId, parsed.enchantId))
+            ns:Print(string.format("Item %d (enchantId=%d): unresolved.", parsed.itemId, parsed.enchantId))
             return
         end
         ns:Print(string.format(
-            "Item %d | enchantId=|cffffd100%d|r | Encantamento: |cff00ff00%s|r | fonte=%s%s%s",
+            "Item %d | enchantId=|cffffd100%d|r | Enchantment: |cff00ff00%s|r | source=%s%s%s",
             parsed.itemId,
             resolved.enchantId,
             resolved.name,
@@ -309,7 +356,7 @@ local function handleSlashCommand(rawInput)
             resolved.isNew and " |cff00ffff[NEW]|r" or ""
         ))
         if resolved.builtinName and resolved.builtinName ~= resolved.name then
-            ns:Print("  Nome base interno: " .. resolved.builtinName)
+            ns:Print("  Built-in catalog name: " .. resolved.builtinName)
         end
         return
     end
@@ -317,18 +364,18 @@ local function handleSlashCommand(rawInput)
     if cmd == "testid" then
         local id = tonumber(rest)
         if not id or id <= 0 then
-            ns:Print("Uso: /egf testid <numero_do_enchantId> (ex.: /egf testid 1900)")
+            ns:Print("Usage: /egf testid <enchantId> (e.g. /egf testid 7662)")
             return
         end
         local entry = Database:GetEnchantInfo(id)
         if not entry then
-            ns:Print("EnchantId " .. tostring(math.floor(id)) .. " não está no catálogo (será aprendido automaticamente via tooltip ao ser visto).")
+            ns:Print("EnchantId " .. tostring(math.floor(id)) .. " is not in the catalog yet (will be auto-learned from tooltip when seen).")
             return
         end
         ns:Print(string.format(
-            "EnchantId %d: |cff00ff00%s|r (base=%s, aprendido=%s, visto=%dx%s)",
-            entry.id, entry.name, tostring(entry.isBuiltin), tostring(entry.isLearned),
-            entry.seenCount, entry.isNew and ", NEW" or ""
+            "EnchantId %d: |cff00ff00%s|r (recipe=%s, builtIn=%s, learned=%s, seen=%dx%s)",
+            entry.id, entry.name, tostring(entry.recipeName or "-"), tostring(entry.isBuiltin),
+            tostring(entry.isLearned), entry.seenCount, entry.isNew and ", NEW" or ""
         ))
         return
     end
@@ -336,7 +383,7 @@ local function handleSlashCommand(rawInput)
     if cmd == "catalog" then
         local stats = Database:GetCatalogStats()
         ns:Print(string.format(
-            "Catálogo: %d encantamentos (%d base + %d custom aprendidos; %d novos nesta sessão).",
+            "Catalog: %d enchants (%d built-in Classic/Forever + %d custom learned; %d new this session).",
             stats.totalUniqueCount, stats.builtinCount, stats.customLearnedCount, stats.sessionNewCount
         ))
         local query = rest:lower()
@@ -347,6 +394,7 @@ local function handleSlashCommand(rawInput)
             local matches = (query == "")
                 or entry.name:lower():find(query, 1, true)
                 or (entry.builtinName and entry.builtinName:lower():find(query, 1, true))
+                or (entry.recipeName and entry.recipeName:lower():find(query, 1, true))
                 or tostring(entry.id) == query
             if matches then
                 shown = shown + 1
@@ -361,9 +409,9 @@ local function handleSlashCommand(rawInput)
             end
         end
         if shown > maxShow then
-            ns:Print(string.format("  ... e mais %d resultados. Refine com /egf catalog <texto>.", shown - maxShow))
+            ns:Print(string.format("  ... and %d more matches. Refine with /egf catalog <text>.", shown - maxShow))
         elseif shown == 0 then
-            ns:Print("  Nenhum encantamento encontrado para '" .. rest .. "'.")
+            ns:Print("  No enchant found matching '" .. rest .. "'.")
         end
         return
     end
@@ -371,9 +419,9 @@ local function handleSlashCommand(rawInput)
     if cmd == "reset" then
         if rest:lower() == "confirm" then
             Database:ResetLearnedCache()
-            ns:Print("Cache de encantamentos aprendidos limpo com sucesso.")
+            ns:Print("Learned custom enchant cache cleared.")
         else
-            ns:Print("Para confirmar limpeza do cache de encantamentos aprendidos, digite: |cffffd100/egf reset confirm|r")
+            ns:Print("To confirm clearing learned custom enchants, run: |cffffd100/egf reset confirm|r")
         end
         return
     end
@@ -383,16 +431,15 @@ local function handleSlashCommand(rawInput)
         if ns.UI and type(ns.UI.ResetPosition) == "function" then
             ns.UI:ResetPosition()
         end
-        ns:Print("Posição/estado da interface resetados.")
+        ns:Print("UI layout and popups reset.")
         return
     end
 
-    ns:Print("Comando desconhecido: '" .. cmd .. "'. Use |cffffd100/egf help|r.")
+    ns:Print("Unknown command: '" .. cmd .. "'. Run |cffffd100/egf help|r.")
 end
 
 local function initBootstrap()
     if type(CreateFrame) ~= "function" then
-        -- Offline unit test environment without WoW frame API.
         Database:Init()
         return
     end
@@ -414,7 +461,7 @@ local function initBootstrap()
             local loadedName = ...
             if loadedName == ns.NAME then
                 Database:Init()
-                ns:Debug("Database inicializado.")
+                ns:Debug("Database initialized.")
             end
         elseif event == "PLAYER_LOGIN" then
             Database:EnsureInit()
@@ -424,7 +471,7 @@ local function initBootstrap()
             if ns.UI and type(ns.UI.Init) == "function" then
                 ns.UI:Init()
             end
-            ns:Debug("Enchanted Gear Finder carregado (v" .. ns.VERSION .. ").")
+            ns:Debug("Enchanted Gear Finder loaded (v" .. ns.VERSION .. ").")
         end
         dispatchEvent(event, ...)
     end)

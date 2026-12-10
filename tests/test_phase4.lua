@@ -35,6 +35,7 @@ local function makeMockFontString()
     function fs:SetJustifyH() end
     function fs:SetWordWrap() end
     function fs:SetPoint() end
+    function fs:ClearAllPoints() end
     function fs:SetAllPoints() end
     function fs:SetWidth() end
     function fs:SetText(t) self._text = tostring(t or "") end
@@ -50,6 +51,7 @@ local function makeMockTexture()
     local tex = { _shown = true }
     function tex:SetAllPoints() end
     function tex:SetPoint() end
+    function tex:ClearAllPoints() end
     function tex:SetSize() end
     function tex:SetColorTexture() end
     function tex:SetTexture() end
@@ -376,7 +378,7 @@ runTest("Buyout confirmation verifies auction, calls PlaceBid, and marks row pur
     assertTrue(UI:OpenBuyConfirmation(row), "buy dialog opened")
     assertTrue(UI.buyDialog:IsShown(), "buyDialog visible")
     assertTrue(UI.buyDialog.confirmBtn:IsEnabled(), "confirm enabled for verified auction")
-    assertTrue(UI.buyDialog.statusLine:GetText():find("verificado", 1, true) ~= nil, "verified status shown")
+    assertTrue(UI.buyDialog.statusLine:GetText():find("verified", 1, true) ~= nil, "verified status shown")
 
     UI.buyDialog.confirmBtn:Click()
     assertFalse(UI.buyDialog:IsShown(), "buyDialog closed after confirm")
@@ -401,14 +403,15 @@ runTest("Buyout confirmation blocks purchase when cached auction price changed o
     assertEqual(#placedBids, 0, "PlaceBid NOT called for changed auction")
 end)
 
--- Test 7: /egf config slash commands toggle settings and sync UI
+-- Test 7: /egf config slash commands toggle settings and sync Settings modal
 runTest("Slash command /egf config displays and toggles persisted settings", function()
+    UI:OpenSettings()
     ns.HandleSlashCommand("config")
     assertTrue(#chatLog >= 2, "printed config summary")
 
     ns.HandleSlashCommand("config sound off")
     assertFalse(Database:GetSetting("soundOnFinish"), "soundOnFinish turned off")
-    assertFalse(UI.soundCheck:GetCheckedState(), "sound checkbox synced off")
+    assertFalse(UI.settingsDialog.cbSoundFinish:GetCheckedState(), "sound checkbox synced off in Settings")
 
     ns.HandleSlashCommand("config matchsound on")
     assertTrue(Database:GetSetting("soundOnTargetMatch"), "soundOnTargetMatch turned on")

@@ -37,6 +37,7 @@ local function makeMockFontString()
     function fs:SetJustifyH() end
     function fs:SetWordWrap() end
     function fs:SetPoint() end
+    function fs:ClearAllPoints() end
     function fs:SetAllPoints() end
     function fs:SetWidth() end
     function fs:SetText(t) self._text = tostring(t or "") end
@@ -52,6 +53,7 @@ local function makeMockTexture()
     local tex = { _shown = true, _texture = nil }
     function tex:SetAllPoints() end
     function tex:SetPoint() end
+    function tex:ClearAllPoints() end
     function tex:SetSize() end
     function tex:SetColorTexture() end
     function tex:SetTexture(t) self._texture = t end
@@ -284,7 +286,7 @@ runTest("Results table recycles 11 rows with zero frame allocations on updates a
     local framesBefore = createdFrameCount
     UI:ApplyFilters()
     assertEqual(#UI.filteredRows, 25, "25 filtered rows")
-    assertEqual(#UI.rows, 11, "11 pooled row frames")
+    assertEqual(#UI.rows, 16, "16 pooled row frames")
     assertTrue(UI.rows[1]:IsShown(), "first row visible")
     assertTrue(UI.rows[1].enchantText:GetText():find("[NEW]", 1, true) ~= nil, "NEW badge shown on row 1")
 
@@ -370,17 +372,17 @@ end)
 
 -- Test 6: Progress bar & scan control button states
 runTest("Progress bar reflects IDLE, SCANNING, PAUSED, and DONE states", function()
-    UI:RenderProgress({ state = Scanner.STATE.SCANNING, percent = 0.5, groupsProcessed = 10, totalGroups = 20, listingsInspected = 150, enchantedFound = 4, etaSeconds = 12 })
+    UI:RenderProgress({ state = Scanner.STATE.SCANNING, mode = Scanner.MODE.LIVE, percent = 0.5, groupsProcessed = 10, totalGroups = 20, listingsInspected = 150, enchantedFound = 4, etaSeconds = 12 })
     assertFalse(UI.startBtn:IsEnabled(), "Start disabled while scanning")
     assertTrue(UI.pauseBtn:IsEnabled(), "Pause enabled while scanning")
-    assertEqual(UI.pauseBtn.label:GetText(), "Pausar", "Pause label")
+    assertEqual(UI.pauseBtn.label:GetText(), "Pause", "Pause label")
     assertTrue(UI.cancelBtn:IsEnabled(), "Cancel enabled while scanning")
     assertEqual(UI.progressBar:GetValue(), 0.5, "progress value 0.5")
 
-    UI:RenderProgress({ state = Scanner.STATE.PAUSED, percent = 0.5, groupsProcessed = 10, totalGroups = 20, listingsInspected = 150, enchantedFound = 4 })
-    assertEqual(UI.pauseBtn.label:GetText(), "Retomar", "Resume label when paused")
+    UI:RenderProgress({ state = Scanner.STATE.PAUSED, mode = Scanner.MODE.LIVE, percent = 0.5, groupsProcessed = 10, totalGroups = 20, listingsInspected = 150, enchantedFound = 4 })
+    assertEqual(UI.pauseBtn.label:GetText(), "Resume", "Resume label when paused")
 
-    UI:RenderProgress({ state = Scanner.STATE.DONE, percent = 1, message = "Concluído" })
+    UI:RenderProgress({ state = Scanner.STATE.DONE, mode = Scanner.MODE.LIVE, percent = 1, message = "Done" })
     assertTrue(UI.startBtn:IsEnabled(), "Start re-enabled when DONE")
     assertFalse(UI.pauseBtn:IsEnabled(), "Pause disabled when DONE")
     assertEqual(UI.progressBar:GetValue(), 1, "progress 100%")

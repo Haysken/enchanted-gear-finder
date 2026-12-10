@@ -188,7 +188,7 @@ function Compat.ScanHiddenTooltipLines(itemLink)
         return nil
     end
     local tip = Compat.GetScanTooltip()
-    if not tip then
+    if not tip or type(tip.ClearLines) ~= "function" or type(tip.SetHyperlink) ~= "function" then
         return nil
     end
 
