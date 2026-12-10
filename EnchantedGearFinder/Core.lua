@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "1.1.1"
+ns.VERSION = "1.1.2"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}

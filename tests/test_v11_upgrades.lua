@@ -162,6 +162,14 @@ _G.UnitName = function() return "TestHero" end
 _G.DEFAULT_CHAT_FRAME = { AddMessage = function() end }
 _G.SlashCmdList = {}
 _G.GameTooltip = { SetOwner = function() end, SetText = function() end, AddLine = function() end, Show = function() end, Hide = function() end }
+_G.hooksecurefunc = function(tbl, name, hookFn)
+    local orig = tbl[name]
+    tbl[name] = function(...)
+        local r1, r2, r3 = orig(...)
+        hookFn(...)
+        return r1, r2, r3
+    end
+end
 
 local queuedTimers = {}
 _G.C_Timer = {
@@ -530,16 +538,19 @@ runTest("Throttled and dropped ReplicateItems waits for ready, avoids fake coold
     assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "now in REPLICATE_WAIT")
     assertEqual(Database:GetSetting("lastReplicateAt"), 0, "still did NOT stamp cooldown before REPLICATE_ITEM_LIST_UPDATE")
 
-    -- First drop triggers one clean retry
-    Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
-    assertEqual(Scanner.subPhase, "REPLICATE_SEND", "retrying once after first drop")
-    Scanner:Tick()
-    assertEqual(replicateCalls, 2, "retried ReplicateItems once")
-    assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "back in REPLICATE_WAIT")
+    -- Up to 4 immediate drops retry cleanly after short backoff
+    for retry = 1, 4 do
+        Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+        assertEqual(Scanner.subPhase, "REPLICATE_SEND", "retrying after drop #" .. retry)
+        simTime = simTime + 0.5
+        Scanner:Tick()
+        assertEqual(replicateCalls, 1 + retry, "retried ReplicateItems #" .. retry)
+        assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "back in REPLICATE_WAIT #" .. retry)
+    end
 
-    -- Second drop with empty buffer falls back to Live Scan with NO fake cooldown!
+    -- 5th drop with empty buffer falls back to Live Scan with NO fake cooldown!
     Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
-    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "fell back to LIVE after repeated drop")
+    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "fell back to LIVE after exhausting retries")
     assertEqual(Database:GetSetting("lastReplicateAt"), 0, "no fake 15m cooldown stamped on dropped call")
     Scanner:Cancel()
 end)
@@ -588,4 +599,40 @@ runTest("Clear button resets and persists level and auxiliary filters in Databas
     assertEqual(Database:GetSetting("onlyBuyout"), false, "onlyBuyout persisted as false")
 end)
 
-print(string.format("\nALL %d V1.1.1 UPGRADE & REGRESSION TESTS PASSED.", passed))
+-- Test 10: Concurrent Auctionator summary auto-scan NEVER pauses or aborts Turbo Scan!
+runTest("External Auctionator browse queries during Turbo Scan do NOT pause or abort Turbo", function()
+    replicateItems = {
+        {
+            itemId = 250100, name = "Archmage Staff", icon = 135145, quality = 4, level = 60,
+            minBid = 500000, bid = 0, buyout = 700000, owner = "Wizard",
+            hasAllInfo = true,
+            link = "|cffa335ee|Hitem:250100:7662:::::::60|h[Archmage Staff]|h|r",
+        },
+    }
+    Database:SetSetting("lastReplicateAt", 0)
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Turbo started")
+    assertEqual(Scanner.state, Scanner.STATE.SCANNING, "Turbo is SCANNING")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "Turbo waiting for REPLICATE_ITEM_LIST_UPDATE")
+
+    -- Simulate Auctionator summary auto-scan firing browse queries & browse failure in background!
+    C_AuctionHouse.SendBrowseQuery({ searchString = "", sorts = {}, filters = {}, itemClassFilters = {} })
+    C_AuctionHouse.RequestMoreBrowseResults()
+    Scanner:OnEvent("AUCTION_HOUSE_BROWSE_FAILURE")
+    -- Advance 2.0s and fire a late throttled drop belonging to Auctionator's summary scan
+    simTime = simTime + 2.0
+    Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+    drainTimers()
+
+    -- Turbo MUST STILL BE SCANNING (never PAUSED, never switched to LIVE!)
+    assertEqual(Scanner.state, Scanner.STATE.SCANNING, "Turbo was NOT paused by Auctionator browse calls")
+    assertEqual(Scanner.activeMode, Scanner.MODE.TURBO, "Turbo stayed in TURBO mode")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "still waiting cleanly in REPLICATE_WAIT")
+
+    -- When REPLICATE_ITEM_LIST_UPDATE arrives, Turbo reads and finishes cleanly!
+    Scanner:OnEvent("REPLICATE_ITEM_LIST_UPDATE")
+    drainTimers()
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "Turbo completed DONE cleanly alongside Auctionator")
+    assertEqual(#Scanner:GetResults(), 1, "found enchanted staff cleanly")
+end)
+
+print(string.format("\nALL %d V1.1.2 UPGRADE & REGRESSION TESTS PASSED.", passed))

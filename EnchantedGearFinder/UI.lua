@@ -1141,38 +1141,42 @@ function UI:RenderProgress(progress)
 
     if self.progressText then
         local summary
-        if isScanning or isPaused then
-            local prefix = isPaused and "[PAUSED] " or ""
+        if isPaused then
+            if p.message and p.message ~= "" then
+                summary = "[PAUSED] " .. p.message
+            else
+                summary = "[PAUSED] Click 'Resume' to continue."
+            end
+        elseif isScanning then
             if p.mode == Scanner.MODE.TURBO then
                 local tag = p.replicateFromCache and "Cache" or "Turbo"
                 if p.subPhase == "REPLICATE_WAIT_ITEMS" then
                     summary = string_format(
-                        "%s%s: loading %d gear items | %d enchanted",
-                        prefix, tag, p.replicatePendingUniqueCount or 0, p.enchantedFound or 0
+                        "%s: loading %d gear items | %d enchanted",
+                        tag, p.replicatePendingUniqueCount or 0, p.enchantedFound or 0
                     )
                 elseif p.subPhase == "REPLICATE_SEND" then
-                    summary = prefix .. "Turbo: waiting for AH ready..."
+                    summary = "Turbo: waiting for AH ready..."
                 elseif (p.replicateTotal or 0) > 0 then
                     summary = string_format(
-                        "%s%s: %d/%d | %d enchanted",
-                        prefix, tag, p.replicateCursor or 0, p.replicateTotal or 0, p.enchantedFound or 0
+                        "%s: %d/%d | %d enchanted",
+                        tag, p.replicateCursor or 0, p.replicateTotal or 0, p.enchantedFound or 0
                     )
                 elseif (p.replicateWaitElapsed or 0) > 0 then
-                    summary = string_format("%sTurbo: waiting for AH snapshot (%ds)...", prefix, p.replicateWaitElapsed)
+                    summary = string_format("Turbo: waiting for AH snapshot (%ds)...", p.replicateWaitElapsed)
                 else
-                    summary = prefix .. "Turbo: requesting full AH snapshot..."
+                    summary = "Turbo: requesting full AH snapshot..."
                 end
             else
                 summary = string_format(
-                    "%sGroups %d/%d | %d scanned | %d enchanted%s",
-                    prefix,
+                    "Groups %d/%d | %d scanned | %d enchanted%s",
                     p.groupsProcessed or 0,
                     p.totalGroups or 0,
                     p.listingsInspected or 0,
                     p.enchantedFound or 0,
-                    isScanning and formatETA(p.etaSeconds) or ""
+                    formatETA(p.etaSeconds)
                 )
-                if p.throttleWait and p.throttleWait > 0 and isScanning then
+                if p.throttleWait and p.throttleWait > 0 then
                     summary = summary .. string_format(" (wait %ds)", p.throttleWait)
                 end
             end
@@ -1251,6 +1255,8 @@ function UI:RenderRows()
                 ))
             elseif Scanner.state == Scanner.STATE.SCANNING then
                 self.emptyText:SetText("Scanning the Auction House for enchanted gear...")
+            elseif Scanner.state == Scanner.STATE.PAUSED then
+                self.emptyText:SetText("Scan paused. Click 'Resume' to continue or 'Start Scan' to restart.")
             else
                 self.emptyText:SetText("Click 'Start Scan' to find enchanted weapons & armor (Turbo scans the entire AH in ~3s).")
             end
@@ -2668,7 +2674,10 @@ function UI:Init()
     self.initialized = true
 
     Scanner:AddListener("UI", function(eventType)
-        if eventType == "STATE_CHANGED" or eventType == "PROGRESS" then
+        if eventType == "STATE_CHANGED" then
+            UI:RenderProgress()
+            UI:RenderRows()
+        elseif eventType == "PROGRESS" then
             UI:RenderProgress()
         elseif eventType == "RESULTS_CHANGED" then
             UI:ApplyFilters()

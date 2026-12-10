@@ -39,12 +39,14 @@ local REQUEST_LIMIT = 82
 local REQUEST_WINDOW = 60.2
 local REPLICATE_COOLDOWN = 905 -- 15m 5s safe server cooldown buffer
 local REPLICATE_BATCH_SIZE = 500
-local REPLICATE_SEND_TIMEOUT = 3.0
+local REPLICATE_SEND_TIMEOUT = 6.0
 local REPLICATE_WAIT_TIMEOUT = 12.0
 local REPLICATE_ITEM_LOAD_TIMEOUT = 6.0
 local REPLICATE_ITEM_LOAD_IDLE_TIMEOUT = 2.5
 local REPLICATE_ITEM_LOAD_MAX_TIMEOUT = 15.0
 local REPLICATE_REQUEUE_INTERVAL = 0.45
+local MAX_REPLICATE_DROP_RETRIES = 4
+local REPLICATE_DROP_BACKOFF = 0.40
 local RESPONSE_TIMEOUT = 25.0
 local KEY_CACHE_TIMEOUT = 3.0
 local LISTING_RETRY_TIMEOUT = 1.2
@@ -658,6 +660,7 @@ local function resetRunState(self)
     self.replicateLastRequeueAt = 0
     self.replicateSendDeadline = nil
     self.replicateRequestSentAt = nil
+    self.replicateRetryAfter = 0
     self.replicateDropRetries = 0
     self.replicateTriedCacheFallback = false
     self._lastReplicateWaitSec = -1
@@ -698,23 +701,21 @@ function Scanner:AttachHooks()
                 hooksecurefunc(C_AuctionHouse, method, function()
                     self:RecordRequest()
                     if self.state == Scanner.STATE.SCANNING and not self.isSending then
-                        -- Local replicate memory reading & async item loading do not touch the AH server queue.
-                        if self.subPhase == "REPLICATE_READ" or self.subPhase == "REPLICATE_WAIT_ITEMS" then
-                            return
-                        end
-                        -- If another addon triggers ReplicateItems while we are waiting for a snapshot,
-                        -- let its REPLICATE_ITEM_LIST_UPDATE feed us instead of pausing!
-                        if method == "ReplicateItems"
-                            and (self.subPhase == "REPLICATE_SEND" or self.subPhase == "REPLICATE_WAIT") then
-                            self.subPhase = "REPLICATE_WAIT"
-                            self.replicateRequestSentAt = Compat.GetTime()
-                            self.responseDeadline = Compat.GetTime() + REPLICATE_WAIT_TIMEOUT
+                        -- Turbo/Cache mode uses the separate ReplicateItems channel and local buffer;
+                        -- external browse/search calls (e.g. Auctionator summary auto-scan) NEVER corrupt it!
+                        if self.activeMode == Scanner.MODE.TURBO then
+                            if method == "ReplicateItems"
+                                and (self.subPhase == "REPLICATE_SEND" or self.subPhase == "REPLICATE_WAIT") then
+                                self.subPhase = "REPLICATE_WAIT"
+                                self.replicateRequestSentAt = Compat.GetTime()
+                                self.responseDeadline = Compat.GetTime() + REPLICATE_WAIT_TIMEOUT
+                            end
                             return
                         end
                         local gen = self.generation
                         Compat.After(0, function()
                             if self.state == Scanner.STATE.SCANNING and self.generation == gen then
-                                if self.subPhase == "REPLICATE_READ" or self.subPhase == "REPLICATE_WAIT_ITEMS" then
+                                if self.activeMode == Scanner.MODE.TURBO then
                                     return
                                 end
                                 self:Pause("Scan paused: another Auction House search started.")
@@ -793,6 +794,11 @@ function Scanner:TrySendReplicate(forceSend)
         return self:FallbackToLiveFromReplicate("Turbo Scan API unavailable — running Fast Live Scan...")
     end
 
+    local now = Compat.GetTime()
+    if not forceSend and self.replicateRetryAfter and now < self.replicateRetryAfter then
+        return false
+    end
+
     local isReady = true
     if C_AuctionHouse and type(C_AuctionHouse.IsThrottledMessageSystemReady) == "function" then
         isReady = (Compat.SafeCall(C_AuctionHouse.IsThrottledMessageSystemReady) == true)
@@ -802,7 +808,6 @@ function Scanner:TrySendReplicate(forceSend)
         return false
     end
 
-    local now = Compat.GetTime()
     self.subPhase = "REPLICATE_WAIT"
     self.replicateRequestSentAt = now
     self.responseDeadline = now + REPLICATE_WAIT_TIMEOUT
@@ -2230,10 +2235,21 @@ function Scanner:OnEvent(event, arg1, arg2)
 
     if event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" or event == "AUCTION_HOUSE_BROWSE_FAILURE" then
         if self.subPhase == "REPLICATE_WAIT" then
-            if (self.replicateDropRetries or 0) < 1 then
+            -- AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED is global across all addons; ignore browse failures
+            -- or late drops (> 1.5s after our ReplicateItems call) that belong to another addon's scan.
+            if event == "AUCTION_HOUSE_BROWSE_FAILURE" then
+                return
+            end
+            local sinceSent = Compat.GetTime() - (self.replicateRequestSentAt or 0)
+            if sinceSent > 1.5 then
+                return
+            end
+            if (self.replicateDropRetries or 0) < MAX_REPLICATE_DROP_RETRIES then
                 self.replicateDropRetries = (self.replicateDropRetries or 0) + 1
                 self.subPhase = "REPLICATE_SEND"
-                self.replicateSendDeadline = Compat.GetTime() + REPLICATE_SEND_TIMEOUT
+                local now = Compat.GetTime()
+                self.replicateRetryAfter = now + REPLICATE_DROP_BACKOFF
+                self.replicateSendDeadline = now + REPLICATE_SEND_TIMEOUT
                 self:SetStatus("Turbo Scan: AH busy, retrying snapshot...")
                 return
             end
