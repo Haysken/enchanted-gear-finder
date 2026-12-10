@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "1.1.0"
+ns.VERSION = "1.1.1"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}
@@ -85,6 +85,7 @@ local function handleSlashCommand(rawInput)
         ns:Print("  |cffffd100/egf testid <enchantId>|r — Look up an enchantId in the catalog")
         ns:Print("  |cffffd100/egf catalog [query]|r — Show catalog stats and search known/learned enchants")
         ns:Print("  |cffffd100/egf status|r — Show client build, APIs, scanner state, and modules")
+        ns:Print("  |cffffd100/egf diag|r — Inspect live Turbo/Cache replicate buffer diagnostics")
         ns:Print("  |cffffd100/egf debug|r — Toggle debug chat logging")
         ns:Print("  |cffffd100/egf reset confirm|r — Clear learned custom enchant cache")
         ns:Print("  |cffffd100/egf resetui|r — Reset UI scroll/popups")
@@ -312,6 +313,30 @@ local function handleSlashCommand(rawInput)
             tostring(ns.UI ~= nil),
             tostring(Database:GetSetting("theme"))
         ))
+        return
+    end
+
+    if cmd == "diag" or cmd == "diagnose" then
+        if not ns.Scanner or type(ns.Scanner.DiagnoseReplicateBuffer) ~= "function" then
+            ns:Print("Scanner diagnostics unavailable.")
+            return
+        end
+        local limit = tonumber(rest) or 2000
+        local d = ns.Scanner:DiagnoseReplicateBuffer(limit)
+        ns:Print(string.format(
+            "Replicate Diag: supported=%s | AHReady=%s | cooldown=%ds | bufferTotal=%d (sampled=%d)",
+            tostring(d.supported), tostring(d.isSystemReady), d.cooldown or 0, d.total or 0, d.sampled or 0
+        ))
+        ns:Print(string.format(
+            "  ValidItems=%d | Gear=%d | hasAllInfo=%d (gear=%d) | linksNonNil=%d (gear=%d) | enchanted=%d",
+            d.validItemId or 0, d.gear or 0, d.hasAllInfo or 0, d.gearHasAllInfo or 0,
+            d.linksNonNil or 0, d.gearLinksNonNil or 0, d.enchanted or 0
+        ))
+        if d.sampleEnchantedLink then
+            ns:Print("  Sample enchanted link: " .. d.sampleEnchantedLink)
+        elseif d.sampleGearLink then
+            ns:Print("  Sample gear link (no enchant): " .. d.sampleGearLink)
+        end
         return
     end
 

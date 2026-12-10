@@ -1003,6 +1003,11 @@ function UI:ResetFilters()
     self.filters.minQuality = 0
     self.filters.maxBuyoutGold = 0
     self.filters.onlyBuyout = false
+    Database:SetSetting("minLevel", 0)
+    Database:SetSetting("maxLevel", 60)
+    Database:SetSetting("minQuality", 0)
+    Database:SetSetting("maxBuyoutGold", 0)
+    Database:SetSetting("onlyBuyout", false)
     self:SyncInputsFromFilters()
     self:ClosePopups()
     self:RefreshFilterControls()
@@ -1139,13 +1144,23 @@ function UI:RenderProgress(progress)
         if isScanning or isPaused then
             local prefix = isPaused and "[PAUSED] " or ""
             if p.mode == Scanner.MODE.TURBO then
-                if (p.replicateTotal or 0) > 0 then
+                local tag = p.replicateFromCache and "Cache" or "Turbo"
+                if p.subPhase == "REPLICATE_WAIT_ITEMS" then
                     summary = string_format(
-                        "%sTurbo: %d/%d | %d enchanted",
-                        prefix, p.replicateCursor or 0, p.replicateTotal or 0, p.enchantedFound or 0
+                        "%s%s: loading %d gear items | %d enchanted",
+                        prefix, tag, p.replicatePendingUniqueCount or 0, p.enchantedFound or 0
                     )
+                elseif p.subPhase == "REPLICATE_SEND" then
+                    summary = prefix .. "Turbo: waiting for AH ready..."
+                elseif (p.replicateTotal or 0) > 0 then
+                    summary = string_format(
+                        "%s%s: %d/%d | %d enchanted",
+                        prefix, tag, p.replicateCursor or 0, p.replicateTotal or 0, p.enchantedFound or 0
+                    )
+                elseif (p.replicateWaitElapsed or 0) > 0 then
+                    summary = string_format("%sTurbo: waiting for AH snapshot (%ds)...", prefix, p.replicateWaitElapsed)
                 else
-                    summary = prefix .. "Turbo: fetching full AH snapshot..."
+                    summary = prefix .. "Turbo: requesting full AH snapshot..."
                 end
             else
                 summary = string_format(
@@ -2182,7 +2197,7 @@ function UI:CreatePanel(parentFrame)
     local lvlLabel = createText(auxRow, "Lvl:", 10, "muted", "LEFT")
     lvlLabel:SetPoint("LEFT", auxRow, "LEFT", 0, 0)
 
-    self.minLevelBox = createInput(auxRow, 30, 20, "1")
+    self.minLevelBox = createInput(auxRow, 34, 20, "1")
     self.minLevelBox:SetPoint("LEFT", auxRow, "LEFT", 24, 0)
     self.minLevelBox:SetScript("OnTextChanged", function(selfBox, userInput)
         selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
@@ -2198,7 +2213,7 @@ function UI:CreatePanel(parentFrame)
     local dash = createText(auxRow, "-", 10, "muted", "CENTER")
     dash:SetPoint("LEFT", self.minLevelBox, "RIGHT", 2, 0)
 
-    self.maxLevelBox = createInput(auxRow, 30, 20, "60")
+    self.maxLevelBox = createInput(auxRow, 34, 20, "60")
     self.maxLevelBox:SetPoint("LEFT", dash, "RIGHT", 2, 0)
     self.maxLevelBox:SetScript("OnTextChanged", function(selfBox, userInput)
         selfBox.placeholder:SetShown((selfBox:GetText() or "") == "")
@@ -2235,7 +2250,7 @@ function UI:CreatePanel(parentFrame)
         UI:ApplyFilters()
     end)
 
-    self.onlyBuyoutCheck = createCheckbox(auxRow, "Buyout Only", 84, function(checked)
+    self.onlyBuyoutCheck = createCheckbox(auxRow, "Buyout Only", 96, function(checked)
         UI:SetOnlyBuyout(checked)
     end)
     self.onlyBuyoutCheck:SetPoint("LEFT", self.maxGoldBox, "RIGHT", 8, 0)

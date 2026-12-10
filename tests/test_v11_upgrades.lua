@@ -31,6 +31,8 @@ local replicateItems = {}
 local searchCalls = 0
 local mockSearchRows = {}
 local placedBids = {}
+local mockSystemReady = true
+local requestedLoadIDs = {}
 local mockPanelWidth = 776
 local mockListWidth = 746
 local mockListHeight = 320
@@ -186,18 +188,26 @@ function _G.AuctionHouseFrame:SetTitle() end
 local mockInstant = {
     [19019]  = { classID = 2, subClassID = 7, equipLoc = "INVTYPE_WEAPON", icon = 135340 },
     [250100] = { classID = 2, subClassID = 10, equipLoc = "INVTYPE_2HWEAPON", icon = 135145 },
+    [250101] = { classID = 2, subClassID = 15, equipLoc = "INVTYPE_WEAPON", icon = 135641 },
+    [250102] = { classID = 4, subClassID = 1, equipLoc = "INVTYPE_CHEST", icon = 132644 },
     [250200] = { classID = 4, subClassID = 0, equipLoc = "INVTYPE_NECK", icon = 133294 },
     [250300] = { classID = 4, subClassID = 0, equipLoc = "INVTYPE_TRINKET", icon = 133442 },
+    [13464]  = { classID = 7, subClassID = 9, equipLoc = "", icon = 134210 }, -- Golden Sansam (Trade Goods)
 }
 
 _G.C_Item = {
+    DoesItemExistByID = function(id)
+        return id ~= nil and id > 0
+    end,
     GetItemInfoInstant = function(id)
         local d = mockInstant[id]
         if not d then return id end
         return id, "Equipment", "", d.equipLoc, d.icon, d.classID, d.subClassID
     end,
     GetItemInfo = function() return nil end,
-    RequestLoadItemDataByID = function() end,
+    RequestLoadItemDataByID = function(id)
+        requestedLoadIDs[id] = (requestedLoadIDs[id] or 0) + 1
+    end,
 }
 
 _G.C_AuctionHouse = {
@@ -206,7 +216,7 @@ _G.C_AuctionHouse = {
         if classID == 4 then return { 0, 1, 2, 3, 4, 6 } end
         return {}
     end,
-    IsThrottledMessageSystemReady = function() return true end,
+    IsThrottledMessageSystemReady = function() return mockSystemReady end,
     SendBrowseQuery = function() end,
     GetBrowseResults = function() return {} end,
     HasFullBrowseResults = function() return true end,
@@ -223,13 +233,17 @@ _G.C_AuctionHouse = {
     GetNumReplicateItems = function() return #replicateItems end,
     GetReplicateItemLink = function(idx)
         local row = replicateItems[idx + 1]
-        return row and row.link or nil
+        if not row or row.hasAllInfo == false then
+            return nil
+        end
+        return row.link
     end,
     GetReplicateItemInfo = function(idx)
         local row = replicateItems[idx + 1]
         if not row then return nil end
+        local ready = (row.hasAllInfo ~= false)
         return row.name, row.icon, 1, row.quality, true, row.level, 0,
-            row.minBid, 100, row.buyout, row.bid, nil, nil, row.owner, row.owner, 0, row.itemId, true
+            row.minBid, 100, row.buyout, row.bid, nil, nil, row.owner, row.owner, row.saleStatus or 0, row.itemId, ready
     end,
     GetReplicateItemTimeLeft = function() return 3 end,
 }
@@ -266,6 +280,8 @@ local function runTest(name, fn)
     replicateCalls = 0
     searchCalls = 0
     mockSearchRows = {}
+    mockSystemReady = true
+    requestedLoadIDs = {}
     fn()
     passed = passed + 1
     print("[PASS] " .. name)
@@ -423,4 +439,153 @@ runTest("Settings Gear opens Settings modal and switches all 4 UI themes live", 
     assertEqual(Database:GetSetting("scanMode"), "turbo", "/egf mode turbo works")
 end)
 
-print(string.format("\nALL %d V1.1.0 UPGRADE TESTS PASSED.", passed))
+-- Test 6: Async ReplicateItems loading when hasAllInfo == false (GetReplicateItemLink initially nil)
+runTest("Turbo/Cache asynchronously loads uncached gear via RequestLoadItemDataByID and skips non-gear", function()
+    replicateItems = {}
+    -- 600 uncached herbs (classID=7 -> must NEVER trigger RequestLoadItemDataByID!)
+    for i = 1, 600 do
+        replicateItems[#replicateItems + 1] = {
+            itemId = 13464, name = "Golden Sansam", icon = 134210, quality = 1, level = 1,
+            minBid = 5000, bid = 0, buyout = 6000, owner = "Herbalist",
+            hasAllInfo = false,
+            link = "|cffffffff|Hitem:13464:0:::::::1|h[Golden Sansam]|h|r",
+        }
+    end
+    -- 200 uncached plain swords (classID=2)
+    for i = 1, 200 do
+        replicateItems[#replicateItems + 1] = {
+            itemId = 19019, name = "Plain Sword", icon = 135340, quality = 2, level = 50,
+            minBid = 10000, bid = 0, buyout = 20000, owner = "Smith",
+            hasAllInfo = false,
+            link = "|cff1eff00|Hitem:19019:0:::::::50|h[Plain Sword]|h|r",
+        }
+    end
+    -- 3 uncached enchanted gear items (initially hasAllInfo=false -> link returns nil!)
+    replicateItems[#replicateItems + 1] = {
+        itemId = 250100, name = "Archmage Staff", icon = 135145, quality = 4, level = 60,
+        minBid = 400000, bid = 0, buyout = 550000, owner = "MageA",
+        hasAllInfo = false,
+        link = "|cffa335ee|Hitem:250100:7662:::::::60|h[Archmage Staff]|h|r",
+    }
+    replicateItems[#replicateItems + 1] = {
+        itemId = 250101, name = "Forever Spellblade", icon = 135641, quality = 4, level = 60,
+        minBid = 300000, bid = 0, buyout = 450000, owner = "MageB",
+        hasAllInfo = false,
+        link = "|cffa335ee|Hitem:250101:8211:::::::60|h[Forever Spellblade]|h|r",
+    }
+    replicateItems[#replicateItems + 1] = {
+        itemId = 250102, name = "Astral Vestments", icon = 132644, quality = 3, level = 58,
+        minBid = 150000, bid = 0, buyout = 200000, owner = "TailorC",
+        hasAllInfo = false,
+        link = "|cff0070dd|Hitem:250102:8217:::::::58|h[Astral Vestments]|h|r",
+    }
+
+    Database:SetSetting("lastReplicateAt", simUnix - 30) -- Simulate Cache mode within 15m cooldown
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Cache scan started")
+    -- Process all 803 entries across 2 batches (500 + 303)
+    for _ = 1, 5 do
+        if Scanner.subPhase == "REPLICATE_READ" then
+            Scanner:ProcessReplicateBatch()
+        end
+    end
+
+    assertEqual(Scanner.state, Scanner.STATE.SCANNING, "still scanning while waiting for gear item loads")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT_ITEMS", "entered REPLICATE_WAIT_ITEMS cleanly")
+    assertEqual(requestedLoadIDs[13464], nil, "NEVER requested item data for Trade Goods herbs")
+    assertEqual(requestedLoadIDs[19019], 1, "requested plain sword itemID once despite 200 copies")
+    assertEqual(requestedLoadIDs[250100], 1, "requested enchanted staff")
+    assertEqual(requestedLoadIDs[250101], 1, "requested enchanted spellblade")
+    assertEqual(requestedLoadIDs[250102], 1, "requested enchanted chest")
+
+    -- Simulate WoW client finishing async item loads & firing ITEM_DATA_LOAD_RESULT
+    for _, row in ipairs(replicateItems) do
+        row.hasAllInfo = true
+    end
+    Scanner:OnEvent("ITEM_DATA_LOAD_RESULT", 19019, true)
+    Scanner:OnEvent("ITEM_DATA_LOAD_RESULT", 250100, true)
+    Scanner:OnEvent("ITEM_DATA_LOAD_RESULT", 250101, true)
+    assertEqual(Scanner.state, Scanner.STATE.SCANNING, "still waiting for last gear item")
+    Scanner:OnEvent("ITEM_DATA_LOAD_RESULT", 250102, true)
+
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "finished DONE once all pending gear loaded")
+    assertEqual(#Scanner:GetResults(), 3, "all 3 uncached enchanted items discovered!")
+    assertEqual(Scanner.stats.replicateGearCount, 203, "tracked 203 gear auctions out of 803 total")
+    assertEqual(Scanner.stats.replicateLinksRead, 203, "read all 203 gear links after async load")
+end)
+
+-- Test 7: Throttled/Dropped ReplicateItems waits for AH ready, avoids fake 15m cooldown, and recovers
+runTest("Throttled and dropped ReplicateItems waits for ready, avoids fake cooldown, and falls back", function()
+    replicateItems = {}
+    Database:SetSetting("lastReplicateAt", 0)
+    mockSystemReady = false
+
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Turbo scan queued")
+    assertEqual(Scanner.subPhase, "REPLICATE_SEND", "waiting in REPLICATE_SEND while AH throttled")
+    assertEqual(replicateCalls, 0, "did not call ReplicateItems before system ready")
+    assertEqual(Database:GetSetting("lastReplicateAt"), 0, "did NOT stamp fake cooldown before response")
+
+    mockSystemReady = true
+    Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+    assertEqual(replicateCalls, 1, "called ReplicateItems once system became ready")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "now in REPLICATE_WAIT")
+    assertEqual(Database:GetSetting("lastReplicateAt"), 0, "still did NOT stamp cooldown before REPLICATE_ITEM_LIST_UPDATE")
+
+    -- First drop triggers one clean retry
+    Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+    assertEqual(Scanner.subPhase, "REPLICATE_SEND", "retrying once after first drop")
+    Scanner:Tick()
+    assertEqual(replicateCalls, 2, "retried ReplicateItems once")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "back in REPLICATE_WAIT")
+
+    -- Second drop with empty buffer falls back to Live Scan with NO fake cooldown!
+    Scanner:OnEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "fell back to LIVE after repeated drop")
+    assertEqual(Database:GetSetting("lastReplicateAt"), 0, "no fake 15m cooldown stamped on dropped call")
+    Scanner:Cancel()
+end)
+
+-- Test 8: Stale cached buffer with 0 readable gear links auto-falls back + /egf diag reports accurately
+runTest("Stale cached buffer with 0 readable gear links auto-falls back to Live Scan & /egf diag works", function()
+    replicateItems = {}
+    for i = 1, 50 do
+        replicateItems[i] = {
+            itemId = 19019, name = "Ghost Sword", icon = 135340, quality = 2, level = 50,
+            minBid = 10000, bid = 0, buyout = 20000, owner = "Ghost",
+            hasAllInfo = false, -- stays false even after ITEM_DATA_LOAD_RESULT -> link always nil!
+            link = nil,
+        }
+    end
+    local diag = Scanner:DiagnoseReplicateBuffer(500)
+    assertEqual(diag.total, 50, "diag reports total=50")
+    assertEqual(diag.gear, 50, "diag reports gear=50")
+    assertEqual(diag.gearLinksNonNil, 0, "diag reports 0 readable gear links")
+    ns.HandleSlashCommand("diag")
+
+    Database:SetSetting("lastReplicateAt", simUnix - 60)
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Cache scan started")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT_ITEMS", "waiting for uncached gear")
+    Scanner:OnEvent("ITEM_DATA_LOAD_RESULT", 19019, true)
+    -- All 50 gear links were still nil -> must NOT falsely finish with 0 enchanted; must switch to Live!
+    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "stale nil-link cache automatically switched to LIVE")
+    Scanner:Cancel()
+end)
+
+-- Test 9: Clicking Clear resets & persists level/aux filters in Database
+runTest("Clear button resets and persists level and auxiliary filters in Database", function()
+    Database:SetSetting("minLevel", 1)
+    Database:SetSetting("maxLevel", 5)
+    Database:SetSetting("onlyBuyout", true)
+    UI.filters.minLevel = 1
+    UI.filters.maxLevel = 5
+    UI.filters.onlyBuyout = true
+
+    UI.clearBtn:Click()
+    assertEqual(UI.filters.minLevel, 0, "minLevel cleared in UI")
+    assertEqual(UI.filters.maxLevel, 60, "maxLevel reset to 60 in UI")
+    assertEqual(UI.filters.onlyBuyout, false, "onlyBuyout cleared in UI")
+    assertEqual(Database:GetSetting("minLevel"), 0, "minLevel persisted as 0")
+    assertEqual(Database:GetSetting("maxLevel"), 60, "maxLevel persisted as 60")
+    assertEqual(Database:GetSetting("onlyBuyout"), false, "onlyBuyout persisted as false")
+end)
+
+print(string.format("\nALL %d V1.1.1 UPGRADE & REGRESSION TESTS PASSED.", passed))
