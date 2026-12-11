@@ -221,6 +221,7 @@ local DEFAULT_SETTINGS = {
     sortColumn = "buyout",
     sortAscending = true,
     autoLearnEnchants = true,
+    autoCaptureReplicate = true,
     lastReplicateAt = 0,
     debug = false,
 }
@@ -315,6 +316,9 @@ function Database:Init()
 
     if type(db.ui) ~= "table" then
         db.ui = {}
+    end
+    if type(db.lastSnapshot) ~= "table" then
+        db.lastSnapshot = nil
     end
 
     self.db = db
@@ -604,4 +608,64 @@ end
 function Database:ResetUI()
     local db = self:EnsureInit()
     db.ui = {}
+end
+
+local MAX_SAVED_SNAPSHOT_ROWS = 1500
+
+function Database:SaveSnapshot(rows, totalAuctions, timestamp)
+    local db = self:EnsureInit()
+    if type(rows) ~= "table" then
+        return false
+    end
+    local compact = {}
+    local limit = math.min(#rows, MAX_SAVED_SNAPSHOT_ROWS)
+    for i = 1, limit do
+        local r = rows[i]
+        if type(r) == "table" and r.itemID and r.enchantId then
+            compact[#compact + 1] = {
+                itemID = r.itemID,
+                itemSuffix = (r.itemKey and r.itemKey.itemSuffix) or 0,
+                itemLink = r.itemLink,
+                itemName = r.itemName,
+                icon = r.icon,
+                quality = r.quality,
+                reqLevel = r.reqLevel,
+                classID = r.classID,
+                subClassID = r.subClassID,
+                subTypeName = r.subTypeName,
+                equipLoc = r.equipLoc,
+                slotLabel = r.slotLabel,
+                enchantId = r.enchantId,
+                enchantName = r.enchantName,
+                enchantBuiltinName = r.enchantBuiltinName,
+                enchantRecipeName = r.enchantRecipeName,
+                enchantSource = r.enchantSource,
+                bidAmount = r.bidAmount,
+                minBid = r.minBid,
+                buyoutAmount = r.buyoutAmount,
+                hasBuyout = r.hasBuyout == true,
+                timeLeft = r.timeLeft,
+                containsOwnerItem = r.containsOwnerItem == true,
+            }
+        end
+    end
+    db.lastSnapshot = {
+        savedAt = Compat.SafeNumber(timestamp) or Compat.Now(),
+        totalAuctions = Compat.SafeNumber(totalAuctions) or 0,
+        rows = compact,
+    }
+    return true
+end
+
+function Database:GetLastSnapshot()
+    local db = self:EnsureInit()
+    if type(db.lastSnapshot) ~= "table" or type(db.lastSnapshot.rows) ~= "table" then
+        return nil
+    end
+    return db.lastSnapshot
+end
+
+function Database:ClearSnapshot()
+    local db = self:EnsureInit()
+    db.lastSnapshot = nil
 end

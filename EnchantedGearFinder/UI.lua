@@ -1163,9 +1163,13 @@ function UI:RenderProgress(progress)
                         tag, p.replicateCursor or 0, p.replicateTotal or 0, p.enchantedFound or 0
                     )
                 elseif (p.replicateWaitElapsed or 0) > 0 then
-                    summary = string_format("Turbo: waiting for AH snapshot (%ds)...", p.replicateWaitElapsed)
+                    summary = string_format(
+                        "Turbo: waiting for AH snapshot (%ds / %ds)...",
+                        p.replicateWaitElapsed,
+                        p.replicateWaitLimit or 30
+                    )
                 else
-                    summary = "Turbo: requesting full AH snapshot..."
+                    summary = p.message and p.message ~= "" and p.message or "Turbo: requesting full AH snapshot..."
                 end
             else
                 summary = string_format(
@@ -1587,7 +1591,7 @@ function UI:EnsureSettingsDialog()
     end
 
     local dlg = CreateFrame("Frame", "EnchantedGearFinderSettingsDialog", self.panel or UIParent, "BackdropTemplate")
-    dlg:SetSize(430, 366)
+    dlg:SetSize(430, 390)
     dlg:SetPoint("CENTER", self.panel or UIParent, "CENTER", 0, 8)
     dlg:SetFrameStrata("DIALOG")
     dlg:EnableMouse(true)
@@ -1663,10 +1667,15 @@ function UI:EnsureSettingsDialog()
     end)
     dlg.cbAutoLearn:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -266)
 
+    dlg.cbAutoCapture = createCheckbox(dlg, "Auto-sync full AH scans from Goblindex / Auctionator", 370, function(val)
+        Database:SetSetting("autoCaptureReplicate", val)
+    end)
+    dlg.cbAutoCapture:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -288)
+
     dlg.cbDebug = createCheckbox(dlg, "Enable debug logging in chat", 320, function(val)
         Database:SetSetting("debug", val)
     end)
-    dlg.cbDebug:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -288)
+    dlg.cbDebug:SetPoint("TOPLEFT", dlg, "TOPLEFT", 14, -310)
 
     dlg.catalogInfo = createText(dlg, "", 10, "muted", "LEFT")
     dlg.catalogInfo:SetPoint("BOTTOMLEFT", dlg, "BOTTOMLEFT", 14, 46)
@@ -1707,18 +1716,22 @@ function UI:RefreshSettingsDialog()
     dlg.liveBtn._style = (mode == Scanner.MODE.LIVE) and "primary" or "normal"
     dlg.liveBtn:Paint(true)
 
-    local cd = Scanner:GetReplicateCooldownRemaining()
+    local cd, cdSource = Scanner:GetReplicateCooldownRemaining()
     local hasBuf, bufCount = Scanner:HasCachedReplicateBuffer()
     if cd > 0 then
-        local extra = hasBuf and string_format(" | Cached snapshot ready (%d auctions)", bufCount) or ""
-        dlg.cooldownText:SetText(string_format("Turbo cooldown: %dm %02ds remaining%s", math_floor(cd / 60), cd % 60, extra))
+        local srcTag = (cdSource and cdSource ~= "own") and (" via " .. tostring(cdSource)) or ""
+        local extra = hasBuf and string_format(" | Cache ready (%d auctions)", bufCount) or ""
+        dlg.cooldownText:SetText(string_format("Turbo cooldown: %dm %02ds%s%s", math_floor(cd / 60), cd % 60, srcTag, extra))
     else
-        dlg.cooldownText:SetText("Turbo Snapshot status: Ready (scans full AH in ~2-4 seconds).")
+        dlg.cooldownText:SetText("Turbo Snapshot status: Ready (scans full AH in ~1-3s once received).")
     end
 
     dlg.cbSoundFinish:SetCheckedState(Database:GetSetting("soundOnFinish") == true)
     dlg.cbSoundMatch:SetCheckedState(Database:GetSetting("soundOnTargetMatch") == true)
     dlg.cbAutoLearn:SetCheckedState(Database:GetSetting("autoLearnEnchants") == true)
+    if dlg.cbAutoCapture then
+        dlg.cbAutoCapture:SetCheckedState(Database:GetSetting("autoCaptureReplicate") ~= false)
+    end
     dlg.cbDebug:SetCheckedState(Database:GetSetting("debug") == true)
 
     local st = Database:GetCatalogStats()

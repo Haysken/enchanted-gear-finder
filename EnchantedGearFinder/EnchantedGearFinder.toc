@@ -2,7 +2,7 @@
 ## Title: Enchanted Gear Finder
 ## Notes: Scans the WoW Forever Auction House exclusively for enchanted weapons and gear, with Turbo full-AH scanning, multiple UI themes, and custom enchant auto-discovery.
 ## Author: Haysken
-## Version: 1.1.2
+## Version: 1.2.0
 ## SavedVariables: EnchantedGearFinderDB
 ## Category-enUS: Auctions
 

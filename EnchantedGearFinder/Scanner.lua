@@ -38,15 +38,19 @@ Scanner.CLASS_ARMOR = (Enum and Enum.ItemClass and Enum.ItemClass.Armor) or 4
 local REQUEST_LIMIT = 82
 local REQUEST_WINDOW = 60.2
 local REPLICATE_COOLDOWN = 905 -- 15m 5s safe server cooldown buffer
-local REPLICATE_BATCH_SIZE = 500
+local REPLICATE_BATCH_SIZE = 2000
+local REPLICATE_FRAME_BUDGET_MS = 10.0 -- matches Goblindex smooth 60fps OnUpdate frame slicing
 local REPLICATE_SEND_TIMEOUT = 6.0
-local REPLICATE_WAIT_TIMEOUT = 12.0
-local REPLICATE_ITEM_LOAD_TIMEOUT = 6.0
-local REPLICATE_ITEM_LOAD_IDLE_TIMEOUT = 2.5
-local REPLICATE_ITEM_LOAD_MAX_TIMEOUT = 15.0
-local REPLICATE_REQUEUE_INTERVAL = 0.45
+local REPLICATE_WAIT_TIMEOUT = 30.0 -- generous enough for 40,000+ auction transfers on busy realms
+local REPLICATE_ITEM_LOAD_TIMEOUT = 4.0
+local REPLICATE_ITEM_LOAD_IDLE_TIMEOUT = 1.5
+local REPLICATE_ITEM_LOAD_MAX_TIMEOUT = 10.0
+local REPLICATE_REQUEUE_INTERVAL = 0.40
 local MAX_REPLICATE_DROP_RETRIES = 4
 local REPLICATE_DROP_BACKOFF = 0.40
+local REPLICATE_INFLIGHT_WINDOW = 25.0
+local PASSIVE_CAPTURE_MIN_GAP = 120
+local SAVED_SNAPSHOT_MAX_AGE = 1800 -- 30 minutes
 local RESPONSE_TIMEOUT = 25.0
 local KEY_CACHE_TIMEOUT = 3.0
 local LISTING_RETRY_TIMEOUT = 1.2
@@ -390,6 +394,11 @@ Scanner.seenAuctionIDs = {}
 Scanner.pendingHydrationByItemID = {}
 Scanner.liveVerifyRequest = nil
 Scanner.replicateBufferFreshAt = 0
+Scanner.externalReplicateUnix = 0
+Scanner.externalReplicateRequestedAt = 0
+Scanner.lastCaptureCompletedAt = 0
+Scanner.snapshotSavedAt = 0
+Scanner.replicateWorker = nil
 Scanner.statusMessage = "Ready to scan."
 Scanner.stats = {
     browsePages = 0,
@@ -433,20 +442,66 @@ end
 
 function Scanner:GetReplicateCooldownRemaining()
     local now = Compat.Now()
-    local lastOwn = Database and Compat.SafeNumber(Database:GetSetting("lastReplicateAt")) or 0
-    local lastAuctionator = 0
-    if Auctionator and Auctionator.SavedState then
-        lastAuctionator = Compat.SafeNumber(Auctionator.SavedState.TimeOfLastReplicateScan) or 0
+    local latest = 0
+    local source = nil
+
+    local function consider(ts, label)
+        local n = Compat.SafeNumber(ts)
+        if n and n > 0 and n <= now and n > latest then
+            latest = n
+            source = label
+        end
     end
-    local latest = math_max(lastOwn, lastAuctionator)
-    if latest <= 0 or latest > now then
-        return 0
+
+    consider(Database and Database:GetSetting("lastReplicateAt"), "own")
+    consider(self.externalReplicateUnix, "another addon")
+    if Auctionator and type(Auctionator.SavedState) == "table" then
+        consider(Auctionator.SavedState.TimeOfLastReplicateScan, "Auctionator")
+    end
+    if type(_G.GoblindexDB) == "table" then
+        consider(_G.GoblindexDB.lastScanRequest, "Goblindex")
+        consider(_G.GoblindexDB.lastFullScan, "Goblindex")
+    end
+    if type(_G.GoonbergTerminalDB) == "table" then
+        consider(_G.GoonbergTerminalDB.lastScanRequest, "GoonbergTerminal")
+        consider(_G.GoonbergTerminalDB.lastFullScan, "GoonbergTerminal")
+    end
+
+    if latest <= 0 then
+        return 0, nil
     end
     local elapsed = now - latest
     if elapsed >= REPLICATE_COOLDOWN then
-        return 0
+        return 0, nil
     end
-    return math_ceil(REPLICATE_COOLDOWN - elapsed)
+    return math_ceil(REPLICATE_COOLDOWN - elapsed), source
+end
+
+function Scanner:IsExternalReplicateInFlight()
+    local reqAt = self.externalReplicateRequestedAt or 0
+    if reqAt <= 0 then
+        return false
+    end
+    local elapsed = Compat.GetTime() - reqAt
+    if elapsed < 0 or elapsed > REPLICATE_INFLIGHT_WINDOW then
+        return false
+    end
+    return (self.replicateBufferFreshAt or 0) < (self.externalReplicateUnix or 0)
+end
+
+function Scanner:IsNarrowFilter(filterConfig)
+    local cfg = type(filterConfig) == "table" and filterConfig or {}
+    if cfg.subClassFilter ~= nil and cfg.subClassFilter ~= "" then
+        return true
+    end
+    if Scanner.NormalizeEquipLoc(cfg.slotFilter) ~= "" then
+        return true
+    end
+    local maxGold = Compat.SafeNumber(tonumber(cfg.maxBuyoutGold)) or 0
+    if maxGold > 0 then
+        return true
+    end
+    return false
 end
 
 function Scanner:HasCachedReplicateBuffer()
@@ -579,6 +634,7 @@ function Scanner:GetProgress()
     if self.subPhase == "REPLICATE_WAIT" and self.replicateRequestSentAt then
         waitElapsed = math_max(0, math_floor(Compat.GetTime() - self.replicateRequestSentAt))
     end
+    local cdRemaining, cdSource = self:GetReplicateCooldownRemaining()
 
     return {
         state = self.state,
@@ -596,14 +652,17 @@ function Scanner:GetProgress()
         replicateLinksRead = st.replicateLinksRead or 0,
         replicatePendingUniqueCount = self.replicatePendingUniqueCount or 0,
         replicateFromCache = self.replicateFromCache == true,
+        replicateFromSaved = self.replicateFromSaved == true,
         replicateWaitElapsed = waitElapsed,
+        replicateWaitLimit = REPLICATE_WAIT_TIMEOUT,
         listingsInspected = st.listingsInspected,
         enchantedFound = st.enchantedFound,
         targetMatchesFound = st.targetMatchesFound,
         percent = percent,
         etaSeconds = etaSeconds,
         throttleWait = self:GetThrottleWaitSeconds(),
-        replicateCooldown = self:GetReplicateCooldownRemaining(),
+        replicateCooldown = cdRemaining,
+        replicateCooldownSource = cdSource,
         message = self.statusMessage,
     }
 end
@@ -651,6 +710,9 @@ local function resetRunState(self)
     self.replicateCursor = 0
     self.replicateSyntheticID = 0
     self.replicateFromCache = false
+    self.replicateFromSaved = false
+    self.passiveCapture = false
+    self.replicateRequestedOwn = false
     self.replicatePendingByItemID = {}
     self.replicatePendingUniqueCount = 0
     self.replicatePendingTotal = 0
@@ -689,17 +751,60 @@ function Scanner:CanStart()
     return true, nil
 end
 
+function Scanner:EnsureReplicateWorker()
+    if self.replicateWorker then
+        return self.replicateWorker
+    end
+    if type(CreateFrame) ~= "function" then
+        return nil
+    end
+    local worker = CreateFrame("Frame")
+    worker:Hide()
+    worker:SetScript("OnUpdate", function()
+        if self.state ~= Scanner.STATE.SCANNING or self.subPhase ~= "REPLICATE_READ" then
+            worker:Hide()
+            return
+        end
+        if Compat.InCombat() or not Compat.IsAHOpen() then
+            worker:Hide()
+            self:Cancel(Compat.InCombat() and "Scan interrupted: entered combat." or "Scan interrupted: Auction House closed.")
+            return
+        end
+        self:ProcessReplicateBatch()
+    end)
+    self.replicateWorker = worker
+    return worker
+end
+
+function Scanner:SetReplicateWorkerActive(active)
+    if active then
+        local worker = self:EnsureReplicateWorker()
+        if worker and type(worker.Show) == "function" then
+            worker:Show()
+        end
+    elseif self.replicateWorker and type(self.replicateWorker.Hide) == "function" then
+        self.replicateWorker:Hide()
+    end
+end
+
 function Scanner:AttachHooks()
     if self.hooksAttached then
         return
     end
     self.hooksAttached = true
+    self:EnsureReplicateWorker()
 
     if C_AuctionHouse and type(hooksecurefunc) == "function" then
         for _, method in ipairs(AH_MUTATING_QUERIES) do
             if type(C_AuctionHouse[method]) == "function" then
                 hooksecurefunc(C_AuctionHouse, method, function()
                     self:RecordRequest()
+                    if method == "ReplicateItems" and not self.isSending then
+                        -- Track external ReplicateItems calls (Goblindex / Auctionator / TSM) so we can
+                        -- share cooldown awareness and join in-flight scans without sending duplicates!
+                        self.externalReplicateUnix = Compat.Now()
+                        self.externalReplicateRequestedAt = Compat.GetTime()
+                    end
                     if self.state == Scanner.STATE.SCANNING and not self.isSending then
                         -- Turbo/Cache mode uses the separate ReplicateItems channel and local buffer;
                         -- external browse/search calls (e.g. Auctionator summary auto-scan) NEVER corrupt it!
@@ -729,6 +834,7 @@ function Scanner:AttachHooks()
 
     if ns.RegisterEventHandler then
         local events = {
+            "AUCTION_HOUSE_SHOW",
             "REPLICATE_ITEM_LIST_UPDATE",
             "ITEM_DATA_LOAD_RESULT",
             "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED",
@@ -770,8 +876,11 @@ function Scanner:FallbackToLiveFromReplicate(reason)
     if self.state ~= Scanner.STATE.SCANNING then
         return false
     end
+    self:SetReplicateWorkerActive(false)
     self.activeMode = Scanner.MODE.LIVE
     self.replicateFromCache = false
+    self.replicateFromSaved = false
+    self.passiveCapture = false
     self.replicatePendingByItemID = {}
     self.replicatePendingUniqueCount = 0
     self.replicatePendingTotal = 0
@@ -781,9 +890,131 @@ function Scanner:FallbackToLiveFromReplicate(reason)
     self.replicateRequestSentAt = nil
     self.subPhase = "BROWSE_SEND"
     self:Emit("STATE_CHANGED", self.state)
-    self:SetStatus(reason or "Switching to Fast Live Scan...")
+    self:SetStatus(reason or "Switching to Live Scan...")
     self:Tick()
     return true
+end
+
+-- Restores the most recent persisted enchanted-gear snapshot (survives /reload during 15m AH cooldown).
+function Scanner:LoadSavedSnapshot(maxAgeSeconds)
+    if not Database or type(Database.GetLastSnapshot) ~= "function" then
+        return false, 0, 0
+    end
+    local snap = Database:GetLastSnapshot()
+    if not snap or type(snap.rows) ~= "table" or #snap.rows == 0 then
+        return false, 0, 0
+    end
+    local now = Compat.Now()
+    local age = math_max(0, now - (snap.savedAt or 0))
+    if maxAgeSeconds and age > maxAgeSeconds then
+        return false, 0, age
+    end
+
+    local restored = {}
+    for i, r in ipairs(snap.rows) do
+        if type(r) == "table" and r.itemID and r.enchantId then
+            restored[#restored + 1] = {
+                rowID = -i,
+                auctionID = nil,
+                fromReplicate = true,
+                fromSavedSnapshot = true,
+                itemKey = {
+                    itemID = r.itemID,
+                    itemLevel = 0,
+                    itemSuffix = r.itemSuffix or 0,
+                    battlePetSpeciesID = 0,
+                },
+                itemID = r.itemID,
+                itemLink = r.itemLink,
+                itemName = r.itemName or ("Item #" .. tostring(r.itemID)),
+                icon = r.icon,
+                quality = r.quality or 1,
+                reqLevel = r.reqLevel or 0,
+                classID = r.classID,
+                subClassID = r.subClassID,
+                subTypeName = r.subTypeName or "",
+                equipLoc = r.equipLoc or "",
+                slotLabel = r.slotLabel or Scanner.GetSlotLabel(r.equipLoc),
+                enchantId = r.enchantId,
+                enchantName = r.enchantName or ("Enchant #" .. tostring(r.enchantId)),
+                enchantBuiltinName = r.enchantBuiltinName,
+                enchantRecipeName = r.enchantRecipeName,
+                enchantSource = r.enchantSource or "snapshot",
+                enchantIsNew = false,
+                enchantIsCustom = false,
+                enchantPending = false,
+                bidAmount = r.bidAmount or 0,
+                minBid = r.minBid or 0,
+                buyoutAmount = r.buyoutAmount or 0,
+                hasBuyout = r.hasBuyout == true,
+                timeLeft = r.timeLeft or 0,
+                containsOwnerItem = r.containsOwnerItem == true,
+                seenAt = snap.savedAt or now,
+                hydrated = true,
+            }
+        end
+    end
+
+    if #restored == 0 then
+        return false, 0, age
+    end
+
+    self.results = restored
+    self.resultsByAuctionID = {}
+    self.seenAuctionIDs = {}
+    self.pendingHydrationByItemID = {}
+    self.stats.enchantedFound = #restored
+    self.stats.listingsInspected = snap.totalAuctions or 0
+    self.snapshotSavedAt = snap.savedAt or now
+    self.replicateFromSaved = true
+    self:Emit("RESULTS_CHANGED", self.results)
+    return true, #restored, age
+end
+
+-- Called when Turbo cannot obtain a replicate snapshot (shared 15m AH cooldown with no buffer,
+-- or 30s timeout). Never silently traps broad "All Equipment" scans in a 75-minute Live crawl!
+function Scanner:HandleTurboUnavailable(cooldown, source, customReason)
+    if self:IsNarrowFilter(self.filterConfig) then
+        local reason = customReason or (cooldown and cooldown > 0
+            and string_format("Turbo cooldown (%dm%02ds) — running Fast Live Scan...", math_floor(cooldown / 60), cooldown % 60)
+            or "Turbo unavailable — running Fast Live Scan...")
+        return self:FallbackToLiveFromReplicate(reason)
+    end
+
+    self:SetReplicateWorkerActive(false)
+    self.generation = self.generation + 1
+    self.subPhase = nil
+    self.awaiting = nil
+    self.stats.finishedAt = Compat.GetTime()
+
+    local srcHint = (source and source ~= "own") and (" (" .. tostring(source) .. ")") or ""
+    local cdText = (cooldown and cooldown > 0)
+        and string_format("%dm%02ds%s", math_floor(cooldown / 60), cooldown % 60, srcHint)
+        or "shared 15m AH CD"
+
+    local okSnap, count, age = self:LoadSavedSnapshot(SAVED_SNAPSHOT_MAX_AGE)
+    if okSnap and count > 0 then
+        self.state = Scanner.STATE.DONE
+        self.activeMode = Scanner.MODE.TURBO
+        local ageMin = math_max(1, math_floor((age or 0) / 60))
+        local msg = string_format(
+            "Turbo cooldown (%s) — showing %d saved items from %dm ago (use Slot/Subtype + Live anytime).",
+            cdText, count, ageMin
+        )
+        self:Emit("STATE_CHANGED", self.state)
+        self:SetStatus(msg)
+        return true
+    end
+
+    self.state = Scanner.STATE.IDLE
+    local msg = customReason or string_format(
+        "Turbo cooldown (%s, no cache). Pick a Slot/Subtype + Mode: Live, or wait for cooldown.",
+        cdText
+    )
+    self:Emit("STATE_CHANGED", self.state)
+    self:SetStatus(msg)
+    ns:Print("|cffffd100" .. msg .. "|r")
+    return false
 end
 
 function Scanner:TrySendReplicate(forceSend)
@@ -791,7 +1022,7 @@ function Scanner:TrySendReplicate(forceSend)
         return false
     end
     if not self:IsReplicateSupported() then
-        return self:FallbackToLiveFromReplicate("Turbo Scan API unavailable — running Fast Live Scan...")
+        return self:FallbackToLiveFromReplicate("Turbo Scan API unavailable — running Live Scan...")
     end
 
     local now = Compat.GetTime()
@@ -809,6 +1040,7 @@ function Scanner:TrySendReplicate(forceSend)
     end
 
     self.subPhase = "REPLICATE_WAIT"
+    self.replicateRequestedOwn = true
     self.replicateRequestSentAt = now
     self.responseDeadline = now + REPLICATE_WAIT_TIMEOUT
     self:SetStatus("Turbo Scan: requesting full AH snapshot...")
@@ -819,7 +1051,8 @@ function Scanner:TrySendReplicate(forceSend)
     local ok, err = pcall(C_AuctionHouse.ReplicateItems)
     self.isSending = false
     if not ok then
-        self:FallbackToLiveFromReplicate("Turbo Scan request failed (" .. tostring(err) .. ") — running Fast Live Scan...")
+        local cd, src = self:GetReplicateCooldownRemaining()
+        self:HandleTurboUnavailable(cd, src, "Turbo Scan request failed (" .. tostring(err) .. ").")
         return false
     end
     return true
@@ -832,6 +1065,7 @@ function Scanner:BeginReplicateRead(totalCount, fromCache)
     local count = Compat.SafeNumber(totalCount) or 0
     self.activeMode = Scanner.MODE.TURBO
     self.replicateFromCache = fromCache == true
+    self.replicateFromSaved = false
     self.replicateTotal = count
     self.replicateCursor = 0
     self.replicatePendingByItemID = {}
@@ -841,6 +1075,7 @@ function Scanner:BeginReplicateRead(totalCount, fromCache)
     self.replicateLoadDeadline = nil
     self.replicateLoadMaxDeadline = nil
     self.replicateLastRequeueAt = 0
+    self.awaiting = nil
     self.stats.replicateTotal = count
     self.stats.replicateCursor = 0
     self.stats.replicateGearCount = 0
@@ -850,13 +1085,63 @@ function Scanner:BeginReplicateRead(totalCount, fromCache)
     self.stats.listingsInspected = 0
     self.subPhase = "REPLICATE_READ"
 
-    local tag = self.replicateFromCache and "Cache Snapshot" or "Turbo Scan"
+    local tag = self.replicateFromCache and "Cache Snapshot" or (self.passiveCapture and "Auto-Sync" or "Turbo Scan")
     self:SetStatus(string_format("%s: inspecting %d auctions...", tag, count))
+    self:SetReplicateWorkerActive(true)
     self:ProcessReplicateBatch()
     return true
 end
 
--- Starts either a Turbo Full Snapshot scan (ReplicateItems, ~2-5s for the entire AH)
+-- Silently captures a full AH snapshot triggered by another addon (Goblindex / Auctionator / TSM)
+-- in ~0.5-2s with zero extra server requests and zero sound spam!
+function Scanner:StartPassiveReplicateCapture(totalCount)
+    if self.state == Scanner.STATE.SCANNING or Compat.InCombat() or not Compat.IsAHOpen() then
+        return false
+    end
+    local count = Compat.SafeNumber(totalCount) or 0
+    if count <= 0 then
+        return false
+    end
+
+    self:AttachHooks()
+    self.generation = self.generation + 1
+    self.filterConfig = self.filterConfig or { anyEnchant = true }
+    resetRunState(self)
+    self.passiveCapture = true
+    self.results = {}
+    self.resultsByAuctionID = {}
+    self.seenAuctionIDs = {}
+    self.pendingHydrationByItemID = {}
+    self.stats = {
+        browsePages = 0,
+        browseTotalGroups = 0,
+        groupsProcessed = 0,
+        groupsSkippedCommodity = 0,
+        groupsSkippedPruned = 0,
+        groupsUnresolved = 0,
+        replicateTotal = count,
+        replicateCursor = 0,
+        replicateGearCount = 0,
+        replicateLinksRead = 0,
+        replicatePendingLoad = 0,
+        replicateLinksMissing = 0,
+        listingsInspected = 0,
+        enchantedFound = 0,
+        targetMatchesFound = 0,
+        startedAt = Compat.GetTime(),
+        finishedAt = 0,
+    }
+    self.state = Scanner.STATE.SCANNING
+    self.activeMode = Scanner.MODE.TURBO
+    self:Emit("STATE_CHANGED", self.state)
+    self:BeginReplicateRead(count, false)
+    if self.state == Scanner.STATE.SCANNING then
+        self:ScheduleTick(TICK_INTERVAL)
+    end
+    return true
+end
+
+-- Starts either a Turbo Full Snapshot scan (ReplicateItems, ~0.5-3s local read via 10ms OnUpdate slicing)
 -- or a Live 2-Stage Filtered scan (SendBrowseQuery + SendSearchQuery, zero 15m cooldown).
 function Scanner:Start(filterConfig, requestedMode)
     local ready, reason = self:CanStart()
@@ -904,9 +1189,36 @@ function Scanner:Start(filterConfig, requestedMode)
     self:Emit("RESULTS_CHANGED", self.results)
 
     if desiredMode == Scanner.MODE.TURBO and self:IsReplicateSupported() then
-        local cooldown = self:GetReplicateCooldownRemaining()
+        local cooldown, cdSource = self:GetReplicateCooldownRemaining()
         local hasBuffer, bufCount = self:HasCachedReplicateBuffer()
 
+        -- 1. If another addon (e.g. Goblindex auto-scan) JUST started ReplicateItems and it's still in flight,
+        -- ride on that exact response instead of sending a duplicate request!
+        if self:IsExternalReplicateInFlight() then
+            local now = Compat.GetTime()
+            self.activeMode = Scanner.MODE.TURBO
+            self.replicateFromCache = false
+            self.subPhase = "REPLICATE_WAIT"
+            self.replicateRequestSentAt = self.externalReplicateRequestedAt
+            self.responseDeadline = now + REPLICATE_WAIT_TIMEOUT
+            self:Emit("STATE_CHANGED", self.state)
+            self:SetStatus("Turbo Scan: joining active full AH scan...")
+            self:ScheduleTick(TICK_INTERVAL)
+            return true
+        end
+
+        -- 2. If we have an in-memory buffer and cooldown is active -> instant ~0.5-2s read!
+        if cooldown > 0 and hasBuffer and bufCount > 0 then
+            self.activeMode = Scanner.MODE.TURBO
+            self:Emit("STATE_CHANGED", self.state)
+            self:BeginReplicateRead(bufCount, true)
+            if self.state == Scanner.STATE.SCANNING then
+                self:ScheduleTick(TICK_INTERVAL)
+            end
+            return true
+        end
+
+        -- 3. Off cooldown -> request a fresh full AH snapshot (30s generous wait).
         if cooldown == 0 then
             self.activeMode = Scanner.MODE.TURBO
             self.replicateFromCache = false
@@ -918,30 +1230,15 @@ function Scanner:Start(filterConfig, requestedMode)
                 self:ScheduleTick(TICK_INTERVAL)
             end
             return true
-        elseif hasBuffer and bufCount > 0 then
-            -- Fast reuse of existing in-memory client replicate buffer with async gear link loading!
-            self.activeMode = Scanner.MODE.TURBO
-            self:Emit("STATE_CHANGED", self.state)
-            self:BeginReplicateRead(bufCount, true)
-            if self.state == Scanner.STATE.SCANNING then
-                self:ScheduleTick(self.subPhase == "REPLICATE_READ" and 0.01 or TICK_INTERVAL)
-            end
-            return true
-        else
-            -- On cooldown with no in-memory buffer -> seamlessly fall back to Fast Live Scan.
-            self.activeMode = Scanner.MODE.LIVE
-            self.subPhase = "BROWSE_SEND"
-            self:Emit("STATE_CHANGED", self.state)
-            self:SetStatus(string_format(
-                "Turbo cooldown (%dm%02ds, no cache) — running Fast Live Scan...",
-                math_floor(cooldown / 60), cooldown % 60
-            ))
-            self:Tick()
-            if self.state == Scanner.STATE.SCANNING then
-                self:ScheduleTick(TICK_INTERVAL)
-            end
-            return true
         end
+
+        -- 4. On shared 15m cooldown with NO in-memory buffer (e.g. after /reload):
+        -- fast Live Scan if filters are narrowed, or restore persisted snapshot / report clearly!
+        self:HandleTurboUnavailable(cooldown, cdSource)
+        if self.state == Scanner.STATE.SCANNING then
+            self:ScheduleTick(TICK_INTERVAL)
+        end
+        return true
     end
 
     -- Fast Live 2-Stage Filtered Scan
@@ -960,6 +1257,7 @@ function Scanner:Pause(reason)
     if self.state ~= Scanner.STATE.SCANNING then
         return false
     end
+    self:SetReplicateWorkerActive(false)
     self.generation = self.generation + 1
     self.state = Scanner.STATE.PAUSED
 
@@ -1004,9 +1302,12 @@ function Scanner:Resume()
 
     self:Emit("STATE_CHANGED", self.state)
     self:SetStatus("Resuming scan...")
+    if self.subPhase == "REPLICATE_READ" then
+        self:SetReplicateWorkerActive(true)
+    end
     self:Tick()
     if self.state == Scanner.STATE.SCANNING then
-        self:ScheduleTick(self.subPhase == "REPLICATE_READ" and 0.01 or TICK_INTERVAL)
+        self:ScheduleTick(TICK_INTERVAL)
     end
     return true
 end
@@ -1015,10 +1316,12 @@ function Scanner:Cancel(reason)
     if self.state == Scanner.STATE.IDLE and not self.awaiting then
         return false
     end
+    self:SetReplicateWorkerActive(false)
     self.generation = self.generation + 1
     self.state = Scanner.STATE.IDLE
     self.subPhase = nil
     self.awaiting = nil
+    self.passiveCapture = false
     self.stats.finishedAt = Compat.GetTime()
     self:FinalizePendingHydrations()
     self:Emit("STATE_CHANGED", self.state)
@@ -1030,18 +1333,29 @@ function Scanner:Cancel(reason)
 end
 
 function Scanner:Finish(customMessage)
+    self:SetReplicateWorkerActive(false)
+    local wasPassive = self.passiveCapture == true
     self.generation = self.generation + 1
     self.state = Scanner.STATE.DONE
     self.subPhase = nil
     self.awaiting = nil
+    self.passiveCapture = false
     self.stats.finishedAt = Compat.GetTime()
     self:FinalizePendingHydrations()
+
+    if self.activeMode == Scanner.MODE.TURBO and not self.replicateFromSaved then
+        self.lastCaptureCompletedAt = Compat.Now()
+        if Database and type(Database.SaveSnapshot) == "function" and #self.results > 0 then
+            Database:SaveSnapshot(self.results, self.stats.listingsInspected, Compat.Now())
+            self.snapshotSavedAt = Compat.Now()
+        end
+    end
 
     local elapsed = math_max(0.1, self.stats.finishedAt - (self.stats.startedAt or self.stats.finishedAt))
     local msg = customMessage
     if not msg then
         if self.activeMode == Scanner.MODE.TURBO then
-            local tag = self.replicateFromCache and "Cache Snapshot" or "Turbo Scan"
+            local tag = wasPassive and "Auto-Sync" or (self.replicateFromCache and "Cache Snapshot" or "Turbo Scan")
             msg = string_format(
                 "%s done in %.1fs: %d auctions (%d gear), %d enchanted found.",
                 tag,
@@ -1062,7 +1376,7 @@ function Scanner:Finish(customMessage)
     self:SetStatus(msg)
     self:Emit("RESULTS_CHANGED", self.results)
 
-    if Database and Database:GetSetting("soundOnFinish") then
+    if not wasPassive and Database and Database:GetSetting("soundOnFinish") then
         Compat.PlayAlertSound("finish")
     end
 end
@@ -1291,10 +1605,15 @@ function Scanner:InspectReplicateIndex(idx, playerName, allowQueue)
     end
 
     -- Synchronous DBC filter: immediately discard ~85%+ of AH (herbs, ores, potions, recipes, etc.)
-    -- so we NEVER request async item loads for non-equipment!
+    -- AND un-enchantable slots (trinkets, shirts, tabards, bags, quivers, ammo) BEFORE any link/async calls!
     local _, _, _, instEquipLoc, instIcon, instClass, instSubClass = Compat.GetItemInfoInstant(safeItemId)
     local classNum = Compat.SafeNumber(instClass)
     if classNum and classNum ~= Scanner.CLASS_WEAPON and classNum ~= Scanner.CLASS_ARMOR then
+        self.replicateSeenIndices[idx] = true
+        return "skip"
+    end
+    local normLoc = Scanner.NormalizeEquipLoc(instEquipLoc)
+    if normLoc ~= "" and UNENCHANTABLE_SLOTS[normLoc] == true then
         self.replicateSeenIndices[idx] = true
         return "skip"
     end
@@ -1304,10 +1623,12 @@ function Scanner:InspectReplicateIndex(idx, playerName, allowQueue)
     end
 
     local link = Compat.SafeString(Compat.SafeCall(C_AuctionHouse.GetReplicateItemLink, idx))
-    local infoReady = (Compat.SafeBoolean(hasAllInfo) == true)
+    local hasItemLink = (link ~= nil and link ~= "" and link:find("item:", 1, true) ~= nil)
 
-    -- If item data isn't loaded yet (hasAllInfo ~= true) or link is nil/empty, queue async load!
-    if allowQueue and (not infoReady or not link or link == "") then
+    -- FAST ZERO-WASTE PATH: Only queue async RequestLoadItemDataByID when GetReplicateItemLink
+    -- genuinely returned nil/empty! If a valid item:... hyperlink is already present, its enchantId
+    -- is immediately readable (discarding ~96% unenchanted gear with ZERO async server round-trips!).
+    if allowQueue and not hasItemLink then
         local bucket = self.replicatePendingByItemID[safeItemId]
         local isNewItem = (bucket == nil)
         if isNewItem then
@@ -1327,7 +1648,7 @@ function Scanner:InspectReplicateIndex(idx, playerName, allowQueue)
 
     self.replicateSeenIndices[idx] = true
 
-    if not link or link == "" then
+    if not hasItemLink then
         self.stats.replicateLinksMissing = self.stats.replicateLinksMissing + 1
         return "missing"
     end
@@ -1367,7 +1688,6 @@ function Scanner:InspectReplicateIndex(idx, playerName, allowQueue)
         battlePetSpeciesID = 0,
     }
 
-    local normLoc = Scanner.NormalizeEquipLoc(instEquipLoc)
     local row = {
         rowID = rowKeyID,
         auctionID = nil, -- Fetched live on-demand if user clicks Buyout
@@ -1430,15 +1750,21 @@ function Scanner:CompleteReplicateScan()
     if self.state ~= Scanner.STATE.SCANNING then
         return
     end
+    self:SetReplicateWorkerActive(false)
     -- Detect stale/unreadable replicate buffer (0 gear links returned out of real gear entries)
     -- instead of falsely claiming 0 enchanted items!
     if (self.stats.replicateGearCount or 0) > 0 and (self.stats.replicateLinksRead or 0) == 0 then
+        local cd, src = self:GetReplicateCooldownRemaining()
         local reason = self.replicateFromCache
-            and "Cached AH snapshot had unreadable item links — switching to Fast Live Scan..."
-            or "Turbo snapshot returned 0 readable gear links — switching to Fast Live Scan..."
+            and "Cached AH snapshot had unreadable item links."
+            or "Turbo snapshot returned 0 readable gear links."
         ns:Debug("Replicate links unreadable (gear=" .. tostring(self.stats.replicateGearCount)
-            .. ", missing=" .. tostring(self.stats.replicateLinksMissing) .. "); falling back to Live Scan.")
-        self:FallbackToLiveFromReplicate(reason)
+            .. ", missing=" .. tostring(self.stats.replicateLinksMissing) .. ").")
+        if self.passiveCapture then
+            self:Cancel("Auto-Sync skipped: snapshot buffer had unreadable links.")
+            return
+        end
+        self:HandleTurboUnavailable(cd, src, reason)
         return
     end
     self:Finish()
@@ -1529,9 +1855,12 @@ function Scanner:FinishReplicatePendingSweep()
     self:CompleteReplicateScan()
 end
 
--- Fast batch processor for Turbo ReplicateItems snapshot (500 auctions per frame + async gear loading!)
+-- Goblindex-speed frame-sliced batch processor for Turbo/Cache ReplicateItems snapshot.
+-- Uses debugprofilestop() with a 10ms/frame budget (~3,000+ auctions/frame = ~0.4s for 40,000 auctions!)
+-- while staying 100% smooth and stutter-free.
 function Scanner:ProcessReplicateBatch()
     if self.state ~= Scanner.STATE.SCANNING or self.subPhase ~= "REPLICATE_READ" then
+        self:SetReplicateWorkerActive(false)
         return
     end
 
@@ -1541,30 +1870,43 @@ function Scanner:ProcessReplicateBatch()
         return
     end
 
-    local startIdx = self.replicateCursor
-    local endIdx = math_min(total - 1, startIdx + REPLICATE_BATCH_SIZE - 1)
+    local idx = self.replicateCursor
     local foundBefore = self.stats.enchantedFound
     local playerName = UnitName and Compat.SafeString(Compat.SafeCall(UnitName, "player")) or nil
+    local clock = type(debugprofilestop) == "function" and debugprofilestop or nil
+    local stopAt = clock and (clock() + REPLICATE_FRAME_BUDGET_MS) or nil
+    local processedThisSlice = 0
 
-    for idx = startIdx, endIdx do
+    while idx < total do
         self.stats.listingsInspected = self.stats.listingsInspected + 1
         self:InspectReplicateIndex(idx, playerName, true)
+        idx = idx + 1
+        processedThisSlice = processedThisSlice + 1
+
+        if clock then
+            if (processedThisSlice % 128) == 0 and clock() >= stopAt then
+                break
+            end
+        elseif processedThisSlice >= REPLICATE_BATCH_SIZE then
+            break
+        end
     end
 
-    self.replicateCursor = endIdx + 1
-    self.stats.replicateCursor = self.replicateCursor
+    self.replicateCursor = idx
+    self.stats.replicateCursor = idx
 
     if self.stats.enchantedFound > foundBefore then
         self:Emit("RESULTS_CHANGED", self.results)
     end
 
-    local tag = self.replicateFromCache and "Cache Snapshot" or "Turbo Scan"
+    local tag = self.replicateFromCache and "Cache Snapshot" or (self.passiveCapture and "Auto-Sync" or "Turbo Scan")
     self:SetStatus(string_format(
         "%s: %d / %d auctions | %d enchanted",
         tag, self.replicateCursor, total, self.stats.enchantedFound
     ))
 
     if self.replicateCursor >= total then
+        self:SetReplicateWorkerActive(false)
         if (self.replicatePendingUniqueCount or 0) > 0 then
             local now = Compat.GetTime()
             self.subPhase = "REPLICATE_WAIT_ITEMS"
@@ -2065,7 +2407,8 @@ function Scanner:Tick()
             local now = Compat.GetTime()
             if self.responseDeadline and now >= self.responseDeadline then
                 -- If ReplicateItems timed out (e.g. another addon used the shared 15m server cooldown),
-                -- try any populated in-memory buffer first; otherwise fall back cleanly to Fast Live Scan!
+                -- try any populated in-memory buffer first; otherwise handle unavailability cleanly
+                -- (narrow filter -> fast Live Scan; broad filter -> restore saved snapshot, never a 75m trap!).
                 if not self.replicateTriedCacheFallback then
                     local hasBuf, bufCount = self:HasCachedReplicateBuffer()
                     if hasBuf and bufCount > 0 then
@@ -2074,7 +2417,8 @@ function Scanner:Tick()
                         return
                     end
                 end
-                self:FallbackToLiveFromReplicate("Turbo snapshot timed out (shared 15m server cooldown may be active) — running Fast Live Scan...")
+                local cd, src = self:GetReplicateCooldownRemaining()
+                self:HandleTurboUnavailable(cd, src)
             else
                 local elapsedSec = self.replicateRequestSentAt and math_max(0, math_floor(now - self.replicateRequestSentAt)) or 0
                 if elapsedSec ~= self._lastReplicateWaitSec then
@@ -2166,6 +2510,19 @@ function Scanner:OnEvent(event, arg1, arg2)
         return
     end
 
+    if event == "AUCTION_HOUSE_SHOW" then
+        -- Silently restore a recent persisted enchanted snapshot (<= 30m old) if the table is empty
+        -- (e.g. right after /reload during Blizzard's shared 15m Replicate cooldown).
+        if self.state == Scanner.STATE.IDLE and #self.results == 0 then
+            local okSnap, count, age = self:LoadSavedSnapshot(SAVED_SNAPSHOT_MAX_AGE)
+            if okSnap and count > 0 then
+                local ageMin = math_max(1, math_floor((age or 0) / 60))
+                self:SetStatus(string_format("Showing %d enchanted items from snapshot %dm ago.", count, ageMin))
+            end
+        end
+        return
+    end
+
     if event == "AUCTION_HOUSE_CLOSED" then
         self.liveVerifyRequest = nil
         if self.state == Scanner.STATE.SCANNING or self.state == Scanner.STATE.PAUSED then
@@ -2186,20 +2543,35 @@ function Scanner:OnEvent(event, arg1, arg2)
         return
     end
 
-    -- Track REPLICATE_ITEM_LIST_UPDATE passively even while IDLE (captures full scans from
-    -- Auctionator/TSM/Goblindex too, and only stamps the real 15m cooldown once data actually arrives).
+    -- Track REPLICATE_ITEM_LIST_UPDATE passively even while IDLE or during Live fallback!
+    -- Captures full AH scans from Goblindex / Auctionator / TSM in ~0.5-2s with ZERO extra cooldown.
     if event == "REPLICATE_ITEM_LIST_UPDATE" then
         local count = Compat.SafeNumber(Compat.SafeCall(C_AuctionHouse.GetNumReplicateItems)) or 0
         if count <= 0 then
             return
         end
-        self.replicateBufferFreshAt = Compat.Now()
-        if Database then
-            Database:SetSetting("lastReplicateAt", Compat.Now())
+        local nowUnix = Compat.Now()
+        self.replicateBufferFreshAt = nowUnix
+        local lastOwn = Database and Compat.SafeNumber(Database:GetSetting("lastReplicateAt")) or 0
+        -- Only stamp lastReplicateAt on our own request or a genuinely new replicate (> 5m after previous),
+        -- preventing Blizzard's tail REPLICATE_ITEM_LIST_UPDATE events from drifting the cooldown forward.
+        if Database and (self.replicateRequestedOwn or (nowUnix - lastOwn) > 300) then
+            Database:SetSetting("lastReplicateAt", nowUnix)
         end
-        if self.state == Scanner.STATE.SCANNING
-            and (self.subPhase == "REPLICATE_WAIT" or self.subPhase == "REPLICATE_SEND") then
-            self:BeginReplicateRead(count, false)
+        self.replicateRequestedOwn = false
+
+        if self.state == Scanner.STATE.SCANNING then
+            -- If waiting for Turbo OR mid-Live scan when a full replicate arrives, switch straight to Turbo read!
+            if self.subPhase == "REPLICATE_WAIT" or self.subPhase == "REPLICATE_SEND"
+                or self.activeMode == Scanner.MODE.LIVE then
+                self:BeginReplicateRead(count, false)
+            end
+        elseif (self.state == Scanner.STATE.IDLE or self.state == Scanner.STATE.DONE)
+            and Compat.IsAHOpen() and not Compat.InCombat()
+            and (not Database or Database:GetSetting("autoCaptureReplicate") ~= false)
+            and (nowUnix - (self.lastCaptureCompletedAt or 0)) > PASSIVE_CAPTURE_MIN_GAP then
+            -- Auto-capture Goblindex/Auctionator/TSM full scan silently so Enchanted tab is ready instantly!
+            self:StartPassiveReplicateCapture(count)
         else
             self:Emit("PROGRESS", self:GetProgress())
         end
@@ -2261,7 +2633,8 @@ function Scanner:OnEvent(event, arg1, arg2)
                     return
                 end
             end
-            self:FallbackToLiveFromReplicate("Turbo snapshot dropped by AH — running Fast Live Scan...")
+            local cd, src = self:GetReplicateCooldownRemaining()
+            self:HandleTurboUnavailable(cd, src, "Turbo snapshot dropped by AH (busy or shared 15m CD).")
             return
         end
         if self.subPhase == "BROWSE_WAIT" or self.subPhase == "ITEM_WAIT" then

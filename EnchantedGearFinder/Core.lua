@@ -4,7 +4,7 @@ local Compat = ns.Compat
 local Database = ns.Database
 
 ns.NAME = addonName or "EnchantedGearFinder"
-ns.VERSION = "1.1.2"
+ns.VERSION = "1.2.0"
 ns.PREFIX = "|cff33ff99[EGF]|r "
 
 local eventHandlers = {}
@@ -132,6 +132,7 @@ local function handleSlashCommand(rawInput)
             sound = "soundOnFinish",
             matchsound = "soundOnTargetMatch",
             autolearn = "autoLearnEnchants",
+            autocapture = "autoCaptureReplicate",
             debug = "debug",
             onlybuyout = "onlyBuyout",
         }

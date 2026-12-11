@@ -241,7 +241,7 @@ _G.C_AuctionHouse = {
     GetNumReplicateItems = function() return #replicateItems end,
     GetReplicateItemLink = function(idx)
         local row = replicateItems[idx + 1]
-        if not row or row.hasAllInfo == false then
+        if not row or row.forceNilLink == true or (row.hasAllInfo == false and row.linkReadyDespiteInfo ~= true) then
             return nil
         end
         return row.link
@@ -290,6 +290,14 @@ local function runTest(name, fn)
     mockSearchRows = {}
     mockSystemReady = true
     requestedLoadIDs = {}
+    _G.GoblindexDB = nil
+    _G.GoonbergTerminalDB = nil
+    Scanner.externalReplicateUnix = 0
+    Scanner.externalReplicateRequestedAt = 0
+    Scanner.replicateBufferFreshAt = 0
+    Scanner.lastCaptureCompletedAt = 0
+    Database:ClearSnapshot()
+    Scanner:Cancel()
     fn()
     passed = passed + 1
     print("[PASS] " .. name)
@@ -388,10 +396,16 @@ runTest("Turbo Snapshot scans 1000 auctions in batches, filters enchanted only, 
     assertEqual(Scanner.state, Scanner.STATE.DONE, "cached snapshot finished DONE")
     assertEqual(#Scanner:GetResults(), 2, "cached snapshot found both enchanted items")
 
-    -- If on cooldown and buffer is empty, auto-falls back to Fast Live Scan!
+    -- On cooldown with empty buffer & BROAD filter -> restores persisted snapshot instead of 75m Live trap!
     replicateItems = {}
-    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "fallback to live started")
-    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "automatically fell back to LIVE mode")
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "broad cooldown restores saved snapshot")
+    assertEqual(Scanner.activeMode, Scanner.MODE.TURBO, "stayed out of 75-minute Live trap for broad filter")
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "restored saved snapshot immediately")
+    assertEqual(#Scanner:GetResults(), 2, "both saved enchanted items restored across empty buffer")
+
+    -- On cooldown with empty buffer & NARROW filter (e.g. Slot selected) -> seamlessly runs Fast Live Scan!
+    assertTrue(Scanner:Start({ anyEnchant = true, slotFilter = "INVTYPE_2HWEAPON" }, Scanner.MODE.TURBO), "narrow filter live fallback started")
+    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "narrow filter automatically fell back to Fast Live Scan")
     Scanner:Cancel()
 end)
 
@@ -527,7 +541,7 @@ runTest("Throttled and dropped ReplicateItems waits for ready, avoids fake coold
     Database:SetSetting("lastReplicateAt", 0)
     mockSystemReady = false
 
-    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Turbo scan queued")
+    assertTrue(Scanner:Start({ anyEnchant = true, slotFilter = "INVTYPE_2HWEAPON" }, Scanner.MODE.TURBO), "Turbo scan queued")
     assertEqual(Scanner.subPhase, "REPLICATE_SEND", "waiting in REPLICATE_SEND while AH throttled")
     assertEqual(replicateCalls, 0, "did not call ReplicateItems before system ready")
     assertEqual(Database:GetSetting("lastReplicateAt"), 0, "did NOT stamp fake cooldown before response")
@@ -573,11 +587,11 @@ runTest("Stale cached buffer with 0 readable gear links auto-falls back to Live 
     ns.HandleSlashCommand("diag")
 
     Database:SetSetting("lastReplicateAt", simUnix - 60)
-    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Cache scan started")
+    assertTrue(Scanner:Start({ anyEnchant = true, slotFilter = "INVTYPE_WEAPON" }, Scanner.MODE.TURBO), "Cache scan started")
     assertEqual(Scanner.subPhase, "REPLICATE_WAIT_ITEMS", "waiting for uncached gear")
     Scanner:OnEvent("ITEM_DATA_LOAD_RESULT", 19019, true)
-    -- All 50 gear links were still nil -> must NOT falsely finish with 0 enchanted; must switch to Live!
-    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "stale nil-link cache automatically switched to LIVE")
+    -- All 50 gear links were still nil -> must NOT falsely finish with 0 enchanted; narrow filter switches to Live!
+    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "stale nil-link cache automatically switched to LIVE for narrow filter")
     Scanner:Cancel()
 end)
 
@@ -635,4 +649,117 @@ runTest("External Auctionator browse queries during Turbo Scan do NOT pause or a
     assertEqual(#Scanner:GetResults(), 1, "found enchanted staff cleanly")
 end)
 
-print(string.format("\nALL %d V1.1.2 UPGRADE & REGRESSION TESTS PASSED.", passed))
+-- Test 11: Zero-waste fast link check (valid item: link skips RequestLoadItemDataByID; Trinkets skipped!)
+runTest("Zero-waste fast link inspection skips async load when item link already exists and skips Trinkets", function()
+    replicateItems = {
+        -- Unenchanted sword with hasAllInfo=false BUT link ALREADY present -> 0 async requests!
+        {
+            itemId = 19019, name = "Plain Sword", icon = 135340, quality = 2, level = 50,
+            minBid = 10000, bid = 0, buyout = 20000, owner = "Smith",
+            hasAllInfo = false, linkReadyDespiteInfo = true,
+            link = "|cff1eff00|Hitem:19019:0:::::::50|h[Plain Sword]|h|r",
+        },
+        -- Uncached Trinket (un-enchantable slot!) with nil link -> must NEVER trigger RequestLoadItemDataByID!
+        {
+            itemId = 250300, name = "Plain Trinket", icon = 133442, quality = 3, level = 55,
+            minBid = 50000, bid = 0, buyout = 90000, owner = "Jewel",
+            hasAllInfo = false, forceNilLink = true,
+            link = nil,
+        },
+        -- Enchanted staff with hasAllInfo=false BUT link ALREADY present -> found immediately with 0 wait!
+        {
+            itemId = 250100, name = "Archmage Staff", icon = 135145, quality = 4, level = 60,
+            minBid = 500000, bid = 0, buyout = 750000, owner = "Wizard",
+            hasAllInfo = false, linkReadyDespiteInfo = true,
+            link = "|cffa335ee|Hitem:250100:7662:::::::60|h[Archmage Staff]|h|r",
+        },
+    }
+    Database:SetSetting("lastReplicateAt", simUnix - 20)
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "Cache scan started")
+    drainTimers()
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "finished immediately without entering REPLICATE_WAIT_ITEMS")
+    assertEqual(requestedLoadIDs[19019], nil, "did NOT waste RequestLoadItemDataByID on unenchanted sword with link")
+    assertEqual(requestedLoadIDs[250300], nil, "did NOT waste RequestLoadItemDataByID on un-enchantable Trinket")
+    assertEqual(#Scanner:GetResults(), 1, "found enchanted staff immediately")
+end)
+
+-- Test 12: Passive auto-sync captures Goblindex/Auctionator REPLICATE_ITEM_LIST_UPDATE while IDLE!
+runTest("Passive auto-capture indexes Goblindex/Auctionator full AH scan silently while IDLE", function()
+    replicateItems = {
+        {
+            itemId = 250101, name = "Forever Spellblade", icon = 135641, quality = 4, level = 60,
+            minBid = 300000, bid = 0, buyout = 450000, owner = "MageB",
+            hasAllInfo = true,
+            link = "|cffa335ee|Hitem:250101:8211:::::::60|h[Forever Spellblade]|h|r",
+        },
+    }
+    Database:SetSetting("lastReplicateAt", 0)
+    Database:SetSetting("autoCaptureReplicate", true)
+    Scanner:ClearResults()
+    assertEqual(Scanner.state, Scanner.STATE.IDLE, "EGF starts IDLE")
+
+    -- Simulate Goblindex finishing its auto-scan while user hasn't clicked Start Scan in EGF yet
+    Scanner:OnEvent("REPLICATE_ITEM_LIST_UPDATE")
+    drainTimers()
+
+    assertEqual(replicateCalls, 0, "EGF made ZERO extra ReplicateItems calls")
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "EGF auto-captured snapshot silently")
+    assertEqual(#Scanner:GetResults(), 1, "Enchanted tab is already populated with Spell Power +55!")
+    assertEqual(Scanner:GetResults()[1].enchantName, "Spell Power +55", "resolved Spell Power +55")
+    assertTrue(Database:GetLastSnapshot() ~= nil and #Database:GetLastSnapshot().rows == 1, "persisted snapshot to SavedVariables")
+end)
+
+-- Test 13: Cross-addon GoblindexDB cooldown detection & joining an in-flight external ReplicateItems
+runTest("Detects GoblindexDB cooldown and joins in-flight external ReplicateItems without duplicate call", function()
+    _G.GoblindexDB = { lastFullScan = simUnix - 120, lastScanRequest = simUnix - 120 }
+    Database:SetSetting("lastReplicateAt", 0)
+    local cd, src = Scanner:GetReplicateCooldownRemaining()
+    assertTrue(cd > 700, "detected GoblindexDB shared 15m cooldown")
+    assertEqual(src, "Goblindex", "identified cooldown source as Goblindex")
+
+    -- Now simulate Goblindex JUST calling C_AuctionHouse.ReplicateItems() 1 second ago (in flight!)
+    _G.GoblindexDB = nil
+    C_AuctionHouse.ReplicateItems() -- external call intercepted by our hook!
+    replicateCalls = 0 -- reset counter to confirm EGF does NOT send a duplicate!
+    simTime = simTime + 1.0
+
+    assertTrue(Scanner:Start({ anyEnchant = true }, Scanner.MODE.TURBO), "EGF joined in-flight external replicate")
+    assertEqual(replicateCalls, 0, "did NOT send a conflicting duplicate ReplicateItems call")
+    assertEqual(Scanner.subPhase, "REPLICATE_WAIT", "riding on Goblindex's in-flight snapshot")
+
+    replicateItems = {
+        {
+            itemId = 250102, name = "Astral Vestments", icon = 132644, quality = 3, level = 58,
+            minBid = 150000, bid = 0, buyout = 200000, owner = "TailorC",
+            hasAllInfo = true,
+            link = "|cff0070dd|Hitem:250102:8217:::::::58|h[Astral Vestments]|h|r",
+        },
+    }
+    Scanner:OnEvent("REPLICATE_ITEM_LIST_UPDATE")
+    drainTimers()
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "finished cleanly from joined external replicate")
+    assertEqual(#Scanner:GetResults(), 1, "captured Revelation chest")
+end)
+
+-- Test 14: Late REPLICATE_ITEM_LIST_UPDATE arriving during Live Scan instantly upgrades to Turbo!
+runTest("Late REPLICATE_ITEM_LIST_UPDATE arriving during Live Scan immediately upgrades to Turbo", function()
+    Database:SetSetting("lastReplicateAt", 0)
+    assertTrue(Scanner:Start({ anyEnchant = true, slotFilter = "INVTYPE_2HWEAPON" }, Scanner.MODE.LIVE), "Live scan started")
+    assertEqual(Scanner.activeMode, Scanner.MODE.LIVE, "currently in LIVE mode")
+
+    replicateItems = {
+        {
+            itemId = 250100, name = "Archmage Staff", icon = 135145, quality = 4, level = 60,
+            minBid = 500000, bid = 0, buyout = 700000, owner = "Wizard",
+            hasAllInfo = true,
+            link = "|cffa335ee|Hitem:250100:7662:::::::60|h[Archmage Staff]|h|r",
+        },
+    }
+    Scanner:OnEvent("REPLICATE_ITEM_LIST_UPDATE")
+    drainTimers()
+    assertEqual(Scanner.activeMode, Scanner.MODE.TURBO, "upgraded mid-Live scan straight to TURBO")
+    assertEqual(Scanner.state, Scanner.STATE.DONE, "finished in 1 batch instead of grinding Live groups")
+    assertEqual(#Scanner:GetResults(), 1, "captured enchanted staff")
+end)
+
+print(string.format("\nALL %d V1.2.0 UPGRADE & REGRESSION TESTS PASSED.", passed))
